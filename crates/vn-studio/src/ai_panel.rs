@@ -14,6 +14,7 @@ type Reply = Result<String, String>;
 pub enum Mode {
     NewStory,
     Continue,
+    Branch,
 }
 
 pub struct AiPanel {
@@ -29,11 +30,13 @@ pub struct AiPanel {
     job: Option<(Receiver<Reply>, Mode, Option<SceneId>)>,
     models_job: Option<Receiver<Result<Vec<String>, String>>>,
     show_key: bool,
+    source_story: Option<vn_core::model::Story>,
+    branch_label: String,
 }
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, show_key: false }
+        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, show_key: false, source_story: None, branch_label: String::new() }
     }
 }
 
@@ -43,6 +46,9 @@ impl AiPanel {
         match reply.and_then(|text| draft::parse_draft(&text)) {
             Ok(d) => {
                 self.message = None;
+                if mode == Mode::Branch {
+                    self.branch_label = d.scenes[0].name.clone();
+                }
                 self.draft = Some((d, mode, scene));
             }
             Err(e) => self.message = Some(Err(e)),
@@ -52,7 +58,25 @@ impl AiPanel {
     /// Добавить просмотренный черновик в проект.
     pub fn accept(&mut self, p: &mut Project) {
         let Some((d, mode, scene)) = self.draft.take() else { return };
+        if self.source_story.take().is_some_and(|story| story != p.story) {
+            self.message = Some(Err("История изменилась после запроса. Запустите генерацию по актуальной версии.".into()));
+            return;
+        }
         match (mode, scene) {
+            (Mode::Branch, Some(source)) => match draft::attach_branch(&mut p.story, &source, &self.branch_label, &d) {
+                Ok(added) => {
+                    p.select(added.first().cloned(), None);
+                    self.message = Some(Ok(format!("Ветка добавлена. Новых сцен: {}.", added.len())));
+                }
+                Err(error) => {
+                    self.message = Some(Err(error));
+                    return;
+                }
+            },
+            (Mode::Continue | Mode::Branch, None) => {
+                self.message = Some(Err("Исходная сцена не выбрана.".into()));
+                return;
+            }
             (Mode::Continue, Some(scene)) => {
                 let n = draft::append_lines(&mut p.story, &scene, &d);
                 self.message = Some(Ok(format!("В сцену добавлено реплик: {n}. Отменить — Ctrl+Z.")));
@@ -157,9 +181,15 @@ impl AiPanel {
     }
 
     fn draft_ui(&mut self, ui: &mut Ui, p: &mut Project) {
-        let Some((d, mode, _)) = &self.draft else { return };
+        let Some((d, mode, source)) = &self.draft else { return };
         ui.separator();
         ui.strong("Черновик от ИИ — посмотрите перед добавлением");
+        if *mode == Mode::Branch {
+            if let Some(scene) = source.as_ref().and_then(|id| p.story.scene(id)) {
+                ui.label(format!("Новый маршрут из сцены «{}»", scene.name));
+            }
+            row(ui, "Вариант выбора для игрока", |ui| ui.text_edit_singleline(&mut self.branch_label));
+        }
         egui::ScrollArea::vertical().id_salt("draft").max_height(ui.available_height() - 50.0).show(ui, |ui| {
             if !d.characters.is_empty() && *mode == Mode::NewStory {
                 ui.label(format!("Персонажи: {}", d.characters.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")));
@@ -182,8 +212,9 @@ impl AiPanel {
             }
         });
         let mut accept = false;
+        let can_accept = *mode != Mode::Branch || !self.branch_label.trim().is_empty();
         ui.horizontal(|ui| {
-            accept = ui.button(RichText::new("✔ Добавить в проект").color(Color32::WHITE)).clicked();
+            accept = ui.add_enabled(can_accept, egui::Button::new(RichText::new("✔ Добавить в проект").color(Color32::WHITE))).clicked();
             if ui.button("Отклонить").clicked() {
                 self.draft = None;
             }
@@ -195,16 +226,20 @@ impl AiPanel {
 
     fn generate_ui(&mut self, ui: &mut Ui, s: &AiSettings, p: &mut Project) {
         ui.strong("Что сделать");
-        ui.horizontal(|ui| {
+        ui.vertical(|ui| {
             ui.radio_value(&mut self.mode, Mode::NewStory, "Новая история");
-            ui.radio_value(&mut self.mode, Mode::Continue, "Продолжить выбранную сцену");
+            ui.radio_value(&mut self.mode, Mode::Continue, "Дописать диалог");
+            ui.radio_value(&mut self.mode, Mode::Branch, "Добавить ветку сюжета");
         });
         match self.mode {
             Mode::NewStory => {
                 ui.add(egui::TextEdit::multiline(&mut self.idea).desired_rows(5).desired_width(f32::INFINITY).hint_text("Идея истории: жанр, место, герои, чем всё может закончиться.\nНапример: «Детектив в приморском городке. Журналистка Вера ищет пропавшего смотрителя маяка. Три концовки»."));
                 row(ui, "Сцен", |ui| ui.add(egui::Slider::new(&mut self.scenes, 2..=20)));
             }
-            Mode::Continue => {
+            Mode::Continue | Mode::Branch => {
+                if self.mode == Mode::Branch {
+                    ui.weak("Игрок получит дополнительный выбор. Исходный маршрут останется доступен.");
+                }
                 ui.label(format!("Сцена: {}", p.current_scene().map(|s| s.name.as_str()).unwrap_or("не выбрана")));
                 ui.add(egui::TextEdit::multiline(&mut self.wish).desired_rows(3).desired_width(f32::INFINITY).hint_text("Что должно произойти дальше (необязательно)"));
             }
@@ -213,18 +248,22 @@ impl AiPanel {
         let scene = p.current_scene().cloned();
         let problem = s.missing().or(match self.mode {
             Mode::NewStory if self.idea.trim().is_empty() => Some("Опишите идею истории."),
+            Mode::Branch if !scene.as_ref().is_some_and(draft::can_attach_branch) => Some("Выберите сцену с выбором маршрута, переходом или концовкой."),
             Mode::Continue if scene.is_none() => Some("Выберите сцену в левой панели."),
             _ => None,
         });
         ui.horizontal(|ui| {
-            if ui.add_enabled(problem.is_none() && self.job.is_none(), egui::Button::new(RichText::new("✦ Сгенерировать").color(Color32::WHITE))).clicked() {
+            if ui.add_enabled(problem.is_none() && self.job.is_none() && self.draft.is_none(), egui::Button::new(RichText::new("✦ Сгенерировать").color(Color32::WHITE))).clicked() {
                 let user = match (self.mode, &scene) {
+                    (Mode::Branch, Some(sc)) => draft::branch_prompt(&p.story, sc, &self.wish, &self.language),
                     (Mode::Continue, Some(sc)) => draft::continue_prompt(&p.story, sc, &self.wish, &self.language),
                     _ => draft::story_prompt(&self.idea, self.scenes, &self.language),
                 };
                 let (tx, rx) = channel();
                 let settings = s.clone();
-                std::thread::spawn(move || drop(tx.send(ai::ask(&settings, draft::SYSTEM_PROMPT, &user))));
+                let system = if self.mode == Mode::Continue { draft::LINES_PROMPT } else { draft::SYSTEM_PROMPT };
+                self.source_story = Some(p.story.clone());
+                std::thread::spawn(move || drop(tx.send(ai::ask(&settings, system, &user))));
                 self.job = Some((rx, self.mode, scene.map(|s| s.id)));
                 self.message = None;
             }

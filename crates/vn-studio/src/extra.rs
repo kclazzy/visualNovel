@@ -300,6 +300,16 @@ pub fn built_window(ctx: &egui::Context, p: &mut Project) {
             if ui.button("Открыть папку").clicked() {
                 widgets::reveal(if b.path.is_dir() { &b.path } else { b.path.parent().unwrap_or(&b.path) });
             }
+            if b.web && ui.button("Сохранить ZIP игры…").clicked() {
+                let archive = b.path.with_file_name(format!("{}.zip", b.path.file_name().unwrap_or_default().to_string_lossy()));
+                let name = archive.file_name().unwrap_or_default().to_string_lossy();
+                if let Some(dest) = rfd::FileDialog::new().add_filter("ZIP", &["zip"]).set_file_name(name.as_ref()).save_file() {
+                    match std::fs::read(&archive).and_then(|data| vn_store::fsutil::write_atomic(&dest, &data)) {
+                        Ok(()) => p.status = format!("Архив сохранён: {}", dest.display()),
+                        Err(error) => p.status = format!("Не удалось сохранить ZIP: {error}"),
+                    }
+                }
+            }
             if b.web && p.lan.is_none() && ui.button("Проверить на телефоне (Wi-Fi)").clicked() {
                 serve = true;
             }

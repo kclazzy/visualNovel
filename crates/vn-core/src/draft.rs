@@ -74,8 +74,10 @@ pub fn story_prompt(idea: &str, scenes: u32, language: &str) -> String {
     format!("Придумай визуальную новеллу. Язык текста: {language}. Сцен: около {scenes}. В истории должно быть минимум два выбора игрока и минимум две разные концовки. В каждой сцене 4–8 реплик.\n\nИдея автора: {idea}")
 }
 
-/// Запрос на продолжение сцены: модель видит персонажей и последние реплики.
-pub fn continue_prompt(story: &Story, scene: &Scene, wish: &str, language: &str) -> String {
+pub const LINES_PROMPT: &str = r#"Ты сценарист визуальных новелл. Верни только JSON вида {"scenes":[{"key":"continue","name":"","lines":[{"speaker":"Имя","text":"Реплика"},{"text":"Повествование"}]}]}. Пиши только новые реплики. Не добавляй переходы, выборы или концовки."#;
+
+/// Контекст общей точки входа для диалога и новой ветки.
+fn scene_context(story: &Story, scene: &Scene) -> String {
     let cast: Vec<String> = story.characters.iter().map(|c| format!("{} — {}", c.name, c.description)).collect();
     let mut lines: Vec<String> = scene
         .events
@@ -89,14 +91,15 @@ pub fn continue_prompt(story: &Story, scene: &Scene, wish: &str, language: &str)
         })
         .collect();
     let tail = lines.split_off(lines.len().saturating_sub(20));
-    format!(
-        "Продолжи сцену визуальной новеллы «{}». Язык текста: {language}. Верни JSON с одной сценой (key \"continue\"), в lines — только НОВЫЕ 5–8 реплик, поля choices/next/ending не заполняй. Используй только этих персонажей.\n\nПерсонажи:\n{}\n\nСцена «{}», последние реплики:\n{}\n\nПожелание автора: {}",
-        story.meta.name,
-        cast.join("\n"),
-        scene.name,
-        tail.join("\n"),
-        if wish.trim().is_empty() { "продолжай естественно" } else { wish }
-    )
+    format!("История «{}». Сцена «{}». {}\nПерсонажи:\n{}\nПоследние реплики:\n{}", story.meta.name, scene.name, scene.description, cast.join("\n"), tail.join("\n"))
+}
+
+pub fn continue_prompt(story: &Story, scene: &Scene, wish: &str, language: &str) -> String {
+    format!("Продолжи диалог на языке: {language}. Добавь 5–8 реплик существующих персонажей.\n{}\nПожелание автора: {wish}", scene_context(story, scene))
+}
+
+pub fn branch_prompt(story: &Story, scene: &Scene, wish: &str, language: &str) -> String {
+    format!("После этой сцены игрок выбирает новый путь. Напиши отдельную ветку из 1–3 связанных новых сцен с концовкой. Язык: {language}.\n{}\nЗамысел ветки: {wish}", scene_context(story, scene))
 }
 
 /// Разобрать ответ модели. Терпит обёртку ```json и текст вокруг объекта.
@@ -186,6 +189,49 @@ pub fn apply_draft(story: &mut Story, draft: &Draft) -> Vec<SceneId> {
     new
 }
 
+/// Найти выход, перед которым игрок сможет выбрать дополнительную ветку.
+fn branch_exit(scene: &Scene) -> Option<usize> {
+    scene.events.iter().position(|e| e.kind.is_terminal() || matches!(&e.kind, EventKind::Choice { options, .. } if !options.is_empty() && options.iter().all(|o| o.goto.is_some())))
+}
+
+pub fn can_attach_branch(scene: &Scene) -> bool {
+    branch_exit(scene).is_some()
+}
+
+pub fn attach_branch(story: &mut Story, source: &SceneId, label: &str, draft: &Draft) -> Result<Vec<SceneId>, String> {
+    let at = story.scene(source).and_then(branch_exit).ok_or("Выберите сцену с переходом, концовкой или выбором маршрута.")?;
+    if label.trim().is_empty() {
+        return Err("Введите название нового варианта выбора.".into());
+    }
+    let keys: BTreeSet<_> = draft.scenes.iter().map(|s| s.key.as_str()).collect();
+    if keys.is_empty() || keys.len() != draft.scenes.len() || keys.contains("") {
+        return Err("В ветке должны быть сцены с уникальными ключами.".into());
+    }
+    for scene in &draft.scenes {
+        let exits = usize::from(!scene.choices.is_empty()) + usize::from(scene.next.is_some()) + usize::from(scene.ending.is_some());
+        let targets = scene.next.iter().chain(scene.choices.iter().map(|choice| &choice.goto));
+        if exits != 1 || targets.into_iter().any(|target| !keys.contains(target.as_str())) {
+            return Err(format!("Проверьте выходы из сцены «{}»: нужен выбор, переход или концовка с корректными ссылками.", scene.name));
+        }
+    }
+    let mut candidate = story.clone();
+    let added = apply_draft(&mut candidate, draft);
+    if crate::analysis::reachable(&candidate, &added[0]).len() != added.len() || crate::analysis::endings_from(&candidate, &added[0]).is_empty() {
+        return Err("У ветки должны быть достижимы все сцены и хотя бы одна концовка.".into());
+    }
+    let events = &mut candidate.scene_mut(source).unwrap().events;
+    let option = ChoiceOption::new(label.trim(), Some(added[0].clone()));
+    match &mut events[at].kind {
+        EventKind::Choice { options, .. } => options.push(option),
+        _ => events.insert(at, Event::new(EventKind::Choice {
+            prompt: String::new(),
+            options: vec![ChoiceOption::new("Продолжить", None), option],
+        })),
+    }
+    *story = candidate;
+    Ok(added)
+}
+
 /// Дописать реплики первой сцены черновика в существующую сцену — перед её финальным переходом/выбором.
 /// Возвращает число добавленных реплик.
 pub fn append_lines(story: &mut Story, scene: &SceneId, draft: &Draft) -> usize {
@@ -251,6 +297,24 @@ mod tests {
         apply_draft(&mut story, &parse_draft(REPLY).unwrap());
         assert_eq!(story.scenes.len(), before + 3);
         assert_eq!(story.meta.start_scene, start);
+    }
+
+    #[test]
+    fn branch_keeps_the_original_ending_and_rejects_broken_links_atomically() {
+        let mut story = crate::runtime::tests::branching();
+        let anchor: SceneId = "help".into();
+        let before = story.clone();
+        let mut draft = parse_draft(REPLY).unwrap();
+        draft.scenes[0].choices[0].goto = "missing".into();
+        assert!(attach_branch(&mut story, &anchor, "Осмотреться", &draft).is_err());
+        assert_eq!(story, before);
+        let added = attach_branch(&mut story, &anchor, "Осмотреться", &parse_draft(REPLY).unwrap()).unwrap();
+        let events = &story.scene(&anchor).unwrap().events;
+        assert_eq!(events.last(), before.scene(&anchor).unwrap().events.last());
+        let EventKind::Choice { options, .. } = &events[events.len() - 2].kind else { panic!("нет выбора") };
+        assert_eq!(options[0].goto, None);
+        assert_eq!(options[1].goto.as_ref(), added.first());
+        assert!(!has_errors(&validate(&story, &BTreeSet::new())));
     }
 
     #[test]

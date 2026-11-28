@@ -85,7 +85,7 @@ fn check_finds_broken_link_and_blocks_the_build() {
     assert!(story(&h).scene(&victim).is_none());
     h.get_by_label_contains("Проверка: ошибок — ");
     click(&mut h, "Собрать");
-    click(&mut h, "Версия для телефона (веб / PWA)");
+    click(&mut h, "Веб-игра для телефона и компьютера (.zip)");
     let p = h.state().project.as_ref().unwrap();
     assert!(p.built.is_none() && p.status.contains("Сборка остановлена"), "{}", p.status);
     click(&mut h, "↶ Отменить");
@@ -97,7 +97,7 @@ fn phone_build_and_story_update_are_produced_from_the_menu() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = with_project(tmp.path(), NewKind::Demo);
     click(&mut h, "Собрать");
-    click(&mut h, "Версия для телефона (веб / PWA)");
+    click(&mut h, "Веб-игра для телефона и компьютера (.zip)");
     let built = h.state().project.as_ref().unwrap().built.as_ref().expect("сборка выполнена").path.clone();
     for file in ["index.html", "player.js", "runtime.js", "story.json", "manifest.webmanifest", "sw.js"] {
         assert!(built.join(file).is_file(), "нет {file}");
@@ -169,6 +169,34 @@ fn ai_draft_is_shown_first_and_added_only_on_confirmation() {
     let events = &story(&h).scenes[0].events;
     assert_eq!(events.len(), before + 1);
     assert!(matches!(events.last().unwrap().kind, EventKind::Choice { .. }), "реплики дописаны перед выбором, а не после него");
+}
+
+#[test]
+fn author_previews_a_branch_then_exports_both_routes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Ai);
+    h.state_mut().ai.receive(Ok(REPLY.into()), Mode::NewStory, None);
+    h.run();
+    click(&mut h, "✔ Добавить в проект");
+    let before = story(&h).clone();
+    let source = before.scenes[0].id.clone();
+    click(&mut h, "✦ ИИ");
+    click(&mut h, "Добавить ветку сюжета");
+    let reply = r#"{"scenes":[{"key":"d","name":"Искать маяк","lines":[{"text":"Вдали свет."}],"ending":"Маяк"}]}"#;
+    h.state_mut().ai.receive(Ok(reply.into()), Mode::Branch, Some(source.clone()));
+    h.run();
+    assert_eq!(story(&h), &before);
+    click(&mut h, "✔ Добавить в проект");
+    click(&mut h, "Собрать");
+    click(&mut h, "Веб-игра для телефона и компьютера (.zip)");
+    h.get_by_label_contains("Сохранить ZIP игры");
+    let path = &h.state().project.as_ref().unwrap().built.as_ref().unwrap().path;
+    let exported: Story = serde_json::from_slice(&std::fs::read(path.join("story.json")).unwrap()).unwrap();
+    let EventKind::Choice { options, .. } = &exported.scene(&source).unwrap().events.last().unwrap().kind else { panic!("нет выбора") };
+    assert_eq!(options.len(), 3);
+    assert_eq!(options[2].text, "Искать маяк");
+    assert_eq!(options[2].goto.as_ref(), Some(&exported.scenes[3].id));
+    assert_eq!(exported.scenes[1..3], before.scenes[1..3]);
 }
 
 #[test]

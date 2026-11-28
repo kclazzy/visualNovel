@@ -295,6 +295,7 @@ impl Studio {
             Ok(p) => {
                 self.cfg.remember(dir);
                 self.save_config();
+                self.ai = AiPanel::default();
                 self.project = Some(p);
             }
             Err(e) => self.error = Some(e),
@@ -337,7 +338,7 @@ impl Studio {
         }
         let result = match what {
             Build::Desktop => update::program_dir().and_then(|d| vn_store::export::export_desktop(&p.dir, &p.story, &d.join(if cfg!(windows) { "vn-player.exe" } else { "vn-player" }))).map(|path| Built { message: "Игра собрана. Эту папку можно копировать на любой компьютер — редактор для запуска не нужен.".into(), path, web: false }),
-            Build::Web => vn_store::export::export_web(&p.dir, &p.story).map(|path| Built { message: "Версия для телефона собрана: папка и ZIP-архив рядом с ней. Архив загружается на itch.io или любой хостинг; игра открывается в браузере телефона и ставится на главный экран.".into(), path, web: true }),
+            Build::Web => vn_store::export::export_web(&p.dir, &p.story).map(|path| Built { message: "Веб-игра готова. Сохраните ZIP для загрузки на itch.io или распакуйте его на веб-хостинге. Игроки смогут открыть игру по ссылке с телефона или компьютера.".into(), path, web: true }),
         };
         match result {
             Ok(b) => {
@@ -436,7 +437,7 @@ impl Studio {
                     build = Some(Build::Desktop);
                     ui.close();
                 }
-                if ui.button("Версия для телефона (веб / PWA)").clicked() {
+                if ui.button("Веб-игра для телефона и компьютера (.zip)").clicked() {
                     build = Some(Build::Web);
                     ui.close();
                 }
