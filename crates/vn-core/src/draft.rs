@@ -198,11 +198,7 @@ pub fn can_attach_branch(scene: &Scene) -> bool {
     branch_exit(scene).is_some()
 }
 
-pub fn attach_branch(story: &mut Story, source: &SceneId, label: &str, draft: &Draft) -> Result<Vec<SceneId>, String> {
-    let at = story.scene(source).and_then(branch_exit).ok_or("Выберите сцену с переходом, концовкой или выбором маршрута.")?;
-    if label.trim().is_empty() {
-        return Err("Введите название нового варианта выбора.".into());
-    }
+pub fn validate_exits(draft: &Draft) -> Result<(), String> {
     let keys: BTreeSet<_> = draft.scenes.iter().map(|s| s.key.as_str()).collect();
     if keys.is_empty() || keys.len() != draft.scenes.len() || keys.contains("") {
         return Err("В ветке должны быть сцены с уникальными ключами.".into());
@@ -214,6 +210,15 @@ pub fn attach_branch(story: &mut Story, source: &SceneId, label: &str, draft: &D
             return Err(format!("Проверьте выходы из сцены «{}»: нужен выбор, переход или концовка с корректными ссылками.", scene.name));
         }
     }
+    Ok(())
+}
+
+pub fn attach_branch(story: &mut Story, source: &SceneId, label: &str, draft: &Draft) -> Result<Vec<SceneId>, String> {
+    let at = story.scene(source).and_then(branch_exit).ok_or("Выберите сцену с переходом, концовкой или выбором маршрута.")?;
+    if label.trim().is_empty() {
+        return Err("Введите название нового варианта выбора.".into());
+    }
+    validate_exits(draft)?;
     let mut candidate = story.clone();
     let added = apply_draft(&mut candidate, draft);
     if crate::analysis::reachable(&candidate, &added[0]).len() != added.len() || crate::analysis::endings_from(&candidate, &added[0]).is_empty() {

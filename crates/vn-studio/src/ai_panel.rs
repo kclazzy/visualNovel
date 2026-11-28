@@ -30,7 +30,7 @@ pub struct AiPanel {
     job: Option<(Receiver<Reply>, Mode, Option<SceneId>)>,
     models_job: Option<Receiver<Result<Vec<String>, String>>>,
     show_key: bool,
-    source_story: Option<vn_core::model::Story>,
+    source_story: Option<(vn_core::model::Story, crate::production::Brief)>,
     branch_label: String,
 }
 
@@ -58,7 +58,7 @@ impl AiPanel {
     /// Добавить просмотренный черновик в проект.
     pub fn accept(&mut self, p: &mut Project) {
         let Some((d, mode, scene)) = self.draft.take() else { return };
-        if self.source_story.take().is_some_and(|story| story != p.story) {
+        if self.source_story.take().is_some_and(|(story,brief)| story != p.story || brief != p.brief) {
             self.message = Some(Err("История изменилась после запроса. Запустите генерацию по актуальной версии.".into()));
             return;
         }
@@ -248,6 +248,7 @@ impl AiPanel {
         let scene = p.current_scene().cloned();
         let problem = s.missing().or(match self.mode {
             Mode::NewStory if self.idea.trim().is_empty() => Some("Опишите идею истории."),
+            Mode::Branch | Mode::Continue if scene.as_ref().is_some_and(|sc|p.brief.locked.contains(&sc.id)) => Some("Сцена закреплена на вкладке «Производство»."),
             Mode::Branch if !scene.as_ref().is_some_and(draft::can_attach_branch) => Some("Выберите сцену с выбором маршрута, переходом или концовкой."),
             Mode::Continue if scene.is_none() => Some("Выберите сцену в левой панели."),
             _ => None,
@@ -259,10 +260,12 @@ impl AiPanel {
                     (Mode::Continue, Some(sc)) => draft::continue_prompt(&p.story, sc, &self.wish, &self.language),
                     _ => draft::story_prompt(&self.idea, self.scenes, &self.language),
                 };
+                let context = scene.as_ref().filter(|_| self.mode != Mode::NewStory).map(|sc| crate::production::route_context(&p.story,sc,&p.brief)).unwrap_or_else(|| p.brief.facts.clone());
+                let user = format!("{user}\n{context}");
                 let (tx, rx) = channel();
                 let settings = s.clone();
                 let system = if self.mode == Mode::Continue { draft::LINES_PROMPT } else { draft::SYSTEM_PROMPT };
-                self.source_story = Some(p.story.clone());
+                self.source_story = Some((p.story.clone(),p.brief.clone()));
                 std::thread::spawn(move || drop(tx.send(ai::ask(&settings, system, &user))));
                 self.job = Some((rx, self.mode, scene.map(|s| s.id)));
                 self.message = None;

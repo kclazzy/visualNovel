@@ -26,6 +26,7 @@ pub enum Tab {
     Preview,
     Wardrobe,
     Endings,
+    Production,
     Ai,
 }
 
@@ -60,6 +61,7 @@ pub struct Built {
 }
 
 pub struct Project {
+    pub brief: crate::production::Brief,
     pub dir: PathBuf,
     pub story: Story,
     pub history: History<Story>,
@@ -102,6 +104,7 @@ impl Project {
         }
         let confirm = project::read_autosave(dir).filter(|s| *s != story).map(|s| Confirm::Autosave(Box::new(s)));
         Ok(Project {
+            brief: crate::production::load_brief(dir)?,
             dir: dir.to_path_buf(),
             scene: story.meta.start_scene.clone().or_else(|| story.scenes.first().map(|s| s.id.clone())),
             event: None,
@@ -272,6 +275,7 @@ pub struct Studio {
     pub new_dialog: Option<NewDialog>,
     pub error: Option<String>,
     pub ai: AiPanel,
+    production: crate::production_ui::ProductionPanel,
     updater: Updater,
     pub wants_restart: bool,
 }
@@ -283,7 +287,7 @@ enum Build {
 
 impl Studio {
     pub fn new(cfg_path: PathBuf) -> Self {
-        Self { cfg: AppConfig::load(&cfg_path), cfg_path, project: None, new_dialog: None, error: None, ai: AiPanel::default(), updater: Updater::Idle, wants_restart: false }
+        Self { cfg: AppConfig::load(&cfg_path), cfg_path, project: None, new_dialog: None, error: None, ai: AiPanel::default(), production: Default::default(), updater: Updater::Idle, wants_restart: false }
     }
 
     pub fn save_config(&self) {
@@ -296,6 +300,7 @@ impl Studio {
                 self.cfg.remember(dir);
                 self.save_config();
                 self.ai = AiPanel::default();
+                self.production = Default::default();
                 self.project = Some(p);
             }
             Err(e) => self.error = Some(e),
@@ -658,6 +663,7 @@ impl Studio {
             self.windows(&ctx);
             return;
         }
+        if self.production.poll(&ctx, self.project.as_mut().unwrap()) { self.build(Build::Web); }
         let p = self.project.as_mut().expect("проект открыт");
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -677,7 +683,7 @@ impl Studio {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (tab, name) in [(Tab::Stage, "Сцена"), (Tab::Graph, "⇄ Сюжет"), (Tab::Preview, "▶ Предпросмотр"), (Tab::Wardrobe, "Гардероб"), (Tab::Endings, "⚑ Концовки"), (Tab::Ai, "✦ ИИ")] {
+                for (tab, name) in [(Tab::Stage, "Сцена"), (Tab::Graph, "⇄ Сюжет"), (Tab::Preview, "▶ Предпросмотр"), (Tab::Wardrobe, "Гардероб"), (Tab::Endings, "⚑ Концовки"), (Tab::Ai, "✦ ИИ"), (Tab::Production,"Производство")] {
                     if ui.selectable_label(p.tab == tab, name).clicked() {
                         p.tab = tab;
                     }
@@ -693,7 +699,9 @@ impl Studio {
                 Tab::Preview => extra::preview_ui(ui, p),
                 Tab::Wardrobe => extra::wardrobe_ui(ui, p),
                 Tab::Endings => extra::endings_ui(ui, p),
+                Tab::Production => self.production.ui(ui,p,&self.cfg.ai),
                 Tab::Ai => {
+                    if ui.button("Из рукописи в готовую игру…").clicked() { p.tab = Tab::Production; }
                     if self.ai.ui(ui, &mut self.cfg.ai, p) {
                         self.cfg.save(&self.cfg_path);
                     }

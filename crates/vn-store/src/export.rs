@@ -157,7 +157,7 @@ pub fn export_web(project: &Path, story: &Story) -> Result<PathBuf, String> {
         files.push((asset, bytes));
     }
     let list: Vec<String> = std::iter::once("./".to_string()).chain(files.iter().map(|(n, _)| n.split('/').map(url_encode).collect::<Vec<_>>().join("/"))).collect();
-    let sw = SERVICE_WORKER.replace("__CACHE__", &format!("vn-{}-{}-{}", safe_name(&story.meta.id), story.meta.story_version, now())).replace("__FILES__", &serde_json::to_string(&list).map_err(|x| x.to_string())?);
+    let sw = SERVICE_WORKER.replace("__CACHE__", &format!("vn-{}-{}-{}", safe_name(&story.meta.id), story.meta.story_version, vn_core::model::new_id("build"))).replace("__FILES__", &serde_json::to_string(&list).map_err(|x| x.to_string())?);
     files.push(("sw.js".into(), sw.into_bytes()));
 
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

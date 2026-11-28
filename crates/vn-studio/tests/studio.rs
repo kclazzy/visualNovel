@@ -287,3 +287,26 @@ fn renaming_a_variable_in_the_list_updates_the_story_that_uses_it() {
     assert!(json.contains("деньги_в_кармане") && !json.contains("\"деньги\"") && !json.contains("{деньги}"), "события следуют за новым именем");
     assert!(!vn_core::validate::has_errors(&vn_core::validate::validate(s, &h.state().project.as_ref().unwrap().files)), "после переименования история цела");
 }
+
+#[test]
+fn automatic_release_of_a_pinned_scene_preserves_author_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Manual);
+    let p = h.state_mut().project.as_mut().unwrap();
+    let scene = &mut p.story.scenes[0];
+    scene.events.push(Event::new(EventKind::End { title: "Финал автора".into() }));
+    p.brief.locked.insert(scene.id.clone());
+    let original = p.story.clone();
+    h.state_mut().cfg.ai.model = "local".into();
+    click(&mut h, "Производство");
+    click(&mut h, "Создать игру и собрать ZIP");
+    for _ in 0..100 {
+        h.run();
+        if h.state().project.as_ref().unwrap().built.is_some() { break }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let p=h.state().project.as_ref().unwrap();
+    let web=&p.built.as_ref().expect("выпуск через вкладку Производство").path;
+    assert_eq!(serde_json::from_slice::<Story>(&std::fs::read(web.join("story.json")).unwrap()).unwrap(), original);
+    assert!(vn_studio::production::load_brief(&p.dir).unwrap().locked.contains(&original.scenes[0].id));
+}

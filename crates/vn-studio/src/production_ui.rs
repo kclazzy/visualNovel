@@ -1,0 +1,356 @@
+use crate::{
+    ai::AiSettings,
+    app::Project,
+    production::{self, Providers},
+};
+use egui::{TextEdit, Ui};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+use vn_core::{model::Story, runtime::Runtime, save::parse_save};
+use vn_store::fsutil::write_json;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Plan,
+    Script,
+    Stage,
+    Release,
+}
+enum Reply {
+    Progress(String),
+    Done(Result<(String, Story), String>),
+}
+
+struct Job {
+    receiver: Receiver<Reply>,
+    before: Story,
+    brief: production::Brief,
+    step: Step,
+}
+
+#[derive(Default)]
+pub struct ProductionPanel {
+    job: Option<Job>,
+    deploy: Option<Receiver<Result<String, String>>>,
+    media_key: String,
+    ambience_key: String,
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    site: String,
+    token: String,
+    status: String,
+    pending: Option<(Job, String, Story)>,
+}
+
+impl Drop for ProductionPanel {
+    fn drop(&mut self) {
+        self.paused.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+impl ProductionPanel {
+    fn start(&mut self, step: Step, p: &Project, settings: &AiSettings) {
+        let dir = p.dir.clone();
+        let story = p.story.clone();
+        let mut brief = p.brief.clone();
+        self.paused = Default::default();
+        let providers = Providers {
+            ambience_key: self.ambience_key.clone(),
+            paused: self.paused.clone(),
+            text_ai: settings.clone(),
+            media_key: self.media_key.clone(),
+        };
+        let model = format!("{} / {}", settings.base_url, settings.model);
+        let (tx, receiver) = mpsc::channel();
+        self.job = Some(Job {
+            receiver,
+            before: story.clone(),
+            brief: brief.clone(),
+            step,
+        });
+        self.status = "Подготовка…".into();
+        std::thread::spawn(move || {
+            let result = (|| {
+                if step == Step::Plan || (brief.plan.trim().is_empty() && story.scenes.iter().all(|s| s.events.is_empty())) {
+                    let _ = tx.send(Reply::Progress("План истории".into()));
+                    brief.plan = production::plan(&dir, &brief, &model, &providers)?;
+                }
+                let story = match step {
+                    Step::Plan => story,
+                    Step::Script => production::screenplay(&dir, story, &brief, &model, &providers)?,
+                    _ => production::produce(&dir, story, &brief, &model, &providers, &mut |s| {
+                        let _ = tx.send(Reply::Progress(s));
+                    })?,
+                };
+                if providers.paused.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Производство приостановлено.".into());
+                }
+                Ok((brief.plan, story))
+            })();
+            let _ = tx.send(Reply::Done(result));
+        });
+    }
+
+    /// Фоновая работа завершается и при переключении на другую вкладку.
+    pub fn poll(&mut self, ctx: &egui::Context, p: &mut Project) -> bool {
+        if let Some(rx) = &self.deploy {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.status = result.unwrap_or_else(|e| e);
+                    self.deploy = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.status = "Публикация прервана".into();
+                    self.deploy = None;
+                }
+                _ => ctx.request_repaint_after(Duration::from_millis(250)),
+            }
+        }
+        let Some(job) = &self.job else { return false };
+        ctx.request_repaint_after(Duration::from_millis(150));
+        let result = loop {
+            match job.receiver.try_recv() {
+                Ok(Reply::Progress(s)) => self.status = s,
+                Ok(Reply::Done(r)) => break r,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => break Err("Задание прервано. Можно запустить снова.".into()),
+            }
+        };
+        let job = self.job.take().unwrap();
+        if p.story != job.before || p.brief != job.brief {
+            self.status = "Автор изменил проект. Повторите запуск для текущей версии; готовые ресурсы сохранены.".into();
+            return false;
+        }
+        match result {
+            Ok((plan, story)) => {
+                if matches!(job.step, Step::Stage | Step::Script) {
+                    self.pending = Some((job, plan, story));
+                    self.status = "Черновик готов к просмотру.".into();
+                    false
+                } else {
+                    self.apply(p, job, plan, story)
+                }
+            }
+            Err(e) => {
+                self.status = format!("Задание остановлено: {e}");
+                false
+            }
+        }
+    }
+
+    fn apply(&mut self, p: &mut Project, job: Job, plan: String, story: Story) -> bool {
+        if job.before != p.story || job.brief != p.brief {
+            self.status = "Проект изменился. Подготовьте черновик ещё раз.".into();
+            return false;
+        }
+        let mut brief = p.brief.clone();
+        brief.plan = plan;
+        if let Err(e) = write_json(&p.dir.join(production::BRIEF), &brief) {
+            self.status = e.to_string();
+            return false;
+        }
+        p.brief = brief;
+        p.story = story;
+        if p.current_scene().is_none() {
+            p.select(p.story.meta.start_scene.clone(), None);
+        }
+        p.rescan();
+        if let Err(e) = p.save() {
+            self.status = e;
+            return false;
+        }
+        self.status = match job.step {
+            Step::Plan => "План готов для редактирования.",
+            Step::Script => "Сценарий доступен на графе и таймлайне.",
+            Step::Stage => "Постановка сохранена. Откройте предпросмотр.",
+            Step::Release => "Проект подготовлен к выпуску.",
+        }
+        .into();
+        job.step == Step::Release
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &AiSettings) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Производство новеллы");
+            let before = p.brief.clone();
+            ui.label("Рукопись или идея");
+            ui.add(
+                TextEdit::multiline(&mut p.brief.source)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Загрузить текст (.txt, .md)").clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Текст", &["txt", "md"]).pick_file() {
+                    match fs::read_to_string(path) {
+                        Ok(s) => p.brief.source = s,
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+            }
+            ui.label("Закреплённые автором факты и дословные реплики");
+            ui.add(
+                TextEdit::multiline(&mut p.brief.facts)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label("План сцен и развилок");
+            ui.add(
+                TextEdit::multiline(&mut p.brief.plan)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label("Художественный стиль");
+            ui.text_edit_singleline(&mut p.brief.style);
+            if let Some(scene) = p.current_scene() {
+                let id = scene.id.clone();
+                let mut locked = p.brief.locked.contains(&id);
+                if ui
+                    .checkbox(&mut locked, format!("Закрепить сцену «{}»", scene.name))
+                    .changed()
+                {
+                    if locked {
+                        p.brief.locked.insert(id);
+                    } else {
+                        p.brief.locked.remove(&id);
+                    }
+                }
+            }
+            if p.brief != before {
+                if let Err(e) = write_json(&p.dir.join(production::BRIEF), &p.brief) {
+                    self.status = e.to_string();
+                }
+            }
+            ui.separator();
+            ui.label("Текстовая модель задаётся на вкладке «ИИ». Для иллюстраций и синтеза речи используется OpenAI.");
+            ui.add(
+                TextEdit::singleline(&mut self.media_key)
+                    .password(true)
+                    .hint_text("Ключ OpenAI для графики и речи"),
+            );
+            ui.collapsing("Звуки окружения", |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.ambience_key)
+                        .password(true)
+                        .hint_text("Ключ ElevenLabs (необязательно)"),
+                );
+            });
+            let text_ready = settings.missing().is_none();
+            let empty = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
+            let ready = !empty || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
+            let busy = self.job.is_some() || self.pending.is_some();
+            ui.horizontal_wrapped(|ui| {
+                for (step, label, enabled) in [
+                    (Step::Plan, "Создать план", !p.brief.source.trim().is_empty()),
+                    (Step::Script, "Создать сценарий", ready && empty),
+                    (Step::Stage, "Поставить сцены", ready),
+                    (Step::Release, "Создать игру и собрать ZIP", ready),
+                ] {
+                    if ui
+                        .add_enabled(!busy && text_ready && enabled, egui::Button::new(label))
+                        .clicked()
+                    {
+                        self.start(step, p, settings);
+                    }
+                }
+            });
+            if let Some(hint) = settings.missing() {
+                ui.weak(hint);
+            }
+            if self.job.is_some() {
+                ui.spinner();
+                if ui.button("Приостановить после текущего запроса").clicked() {
+                    self.paused.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+            if let Some((job, _, next)) = &self.pending {
+                ui.group(|ui| {
+                    ui.strong("Изменения по сценам");
+                    for scene in next.scenes.iter().filter(|sc| job.before.scene(&sc.id) != Some(sc)) {
+                        ui.collapsing(format!("{} · {} событий", scene.name, scene.events.len()), |ui| {
+                            for event in &scene.events {
+                                if let vn_core::model::EventKind::Say { text, .. } = &event.kind {
+                                    ui.label(text);
+                                } else {
+                                    ui.weak(event.kind.title());
+                                }
+                            }
+                        });
+                    }
+                });
+                if ui.button("Применить черновик").clicked() {
+                    let (job, plan, story) = self.pending.take().unwrap();
+                    self.apply(p, job, plan, story);
+                } else if ui.button("Отклонить черновик").clicked() {
+                    self.pending = None;
+                    self.status = "Черновик отклонён.".into();
+                }
+            }
+            ui.label(&self.status);
+            ui.separator();
+            ui.heading("Передача и обновление");
+            if ui.button("Сохранить редактируемый проект (.zip)").clicked() {
+                if let Some(dest) = rfd::FileDialog::new()
+                    .add_filter("ZIP", &["zip"])
+                    .set_file_name("project.zip")
+                    .save_file()
+                {
+                    self.status = p
+                        .save()
+                        .and_then(|_| production::archive_project(&p.dir, &dest))
+                        .map(|_| format!("Проект сохранён: {}", dest.display()))
+                        .unwrap_or_else(|e| e);
+                }
+            }
+            if ui.button("Проверить сохранение игрока (.json)").clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                    let checked = fs::read_to_string(path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|s| parse_save(&s).map_err(|e| e.to_string()))
+                        .and_then(|s| Runtime::restore(p.story.clone(), s).map_err(|e| e.to_string()));
+                    self.status = match checked {
+                        Ok((rt, how)) => format!("Сохранение совместимо ({how:?}). Сцена: {}", rt.state.scene),
+                        Err(e) => e,
+                    };
+                }
+            }
+            ui.collapsing("Публикация на сайте Netlify", |ui| {
+                ui.add(TextEdit::singleline(&mut self.site).hint_text("ID сайта Netlify"));
+                ui.add(
+                    TextEdit::singleline(&mut self.token)
+                        .password(true)
+                        .hint_text("Токен Netlify"),
+                );
+                if ui
+                    .add_enabled(
+                        self.deploy.is_none() && !self.site.trim().is_empty() && !self.token.trim().is_empty(),
+                        egui::Button::new("Собрать и опубликовать на этом сайте"),
+                    )
+                    .clicked()
+                {
+                    let archive = (|| -> Result<PathBuf, String> {
+                        production::verify(&p.dir, &p.story)?;
+                        p.save()?;
+                        let build = vn_store::export::export_web(&p.dir, &p.story)?;
+                        let mut name = build.into_os_string();
+                        name.push(".zip");
+                        Ok(name.into())
+                    })();
+                    match archive {
+                        Err(e) => self.status = e,
+                        Ok(path) => {
+                            let (tx, rx) = mpsc::channel();
+                            self.deploy = Some(rx);
+                            let (site, token) = (self.site.clone(), self.token.clone());
+                            self.status = "Публикация…".into();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(production::publish_netlify(&path, &site, &token));
+                            });
+                        }
+                    }
+                }
+            });
+        });
+    }
+}
