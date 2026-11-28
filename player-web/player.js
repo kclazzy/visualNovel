@@ -494,6 +494,25 @@
         grid.appendChild(card);
       }
       body.appendChild(grid);
+      if (mode === 'save') {
+        body.appendChild(button('Скачать сохранение (.json)', () => {
+          const bytes = JSON.stringify(rt.save(Math.floor(Date.now() / 1000)));
+          const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'novel-save.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }));
+      } else {
+        const file = Object.assign(document.createElement('input'), { type: 'file', accept: '.json', hidden: true });
+        file.onchange = async () => {
+          if (!file.files.length) return;
+          try { loadSave(VN.parseSave(await file.files[0].text())); }
+          catch (error) { toast(error.message); }
+        };
+        body.append(file, button('Открыть сохранение из файла', () => file.click()));
+      }
     }, back);
   }
 
