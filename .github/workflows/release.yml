@@ -44,6 +44,7 @@ jobs:
         run: |
           mkdir dist
           cp target/release/vn-studio${{ matrix.ext }} target/release/vn-player${{ matrix.ext }} README.md CHANGELOG.md dist/
+          cp docs/AI.md dist/AI.md
           cd dist
           if [ "${{ matrix.suffix }}" = "windows" ]; then 7z a ../vn-studio-$TAG-windows.zip .; else zip -r ../vn-studio-$TAG-linux.zip .; fi
       - name: Собрать установщик Windows
