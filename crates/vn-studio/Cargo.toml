@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Visual Novel Studio — редактор визуальных новелл"
 
 [dependencies]
+roxmltree = "0.21"
 vn-core.workspace = true
 vn-store.workspace = true
 vn-view.workspace = true

@@ -21,3 +21,4 @@ pub mod update;
 pub mod widgets;
 
 pub use app::Studio;
+pub mod manuscript;

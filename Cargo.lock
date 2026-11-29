@@ -2920,6 +2920,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3784,7 +3793,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vn-core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -3792,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "vn-player"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "eframe",
  "serde_json",
@@ -3803,7 +3812,7 @@ dependencies = [
 
 [[package]]
 name = "vn-store"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "dirs",
  "image",
@@ -3817,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "vn-studio"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base64",
  "dirs",
@@ -3826,6 +3835,7 @@ dependencies = [
  "egui_kittest",
  "rfd",
  "ring",
+ "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
@@ -3838,7 +3848,7 @@ dependencies = [
 
 [[package]]
 name = "vn-view"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "egui",
  "egui_kittest",
