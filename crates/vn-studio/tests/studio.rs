@@ -365,3 +365,14 @@ fn every_text_connection_displays_its_own_setup_in_order() {
         h.get_by_label("Задания для chosen-id по этапам");
     }
 }
+
+#[test]
+fn a_long_idea_keeps_the_generate_button_inside_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Ai);
+    h.state_mut().ai.idea = "Длинная строка рукописи.\n".repeat(1500);
+    h.run();
+    let button = h.get_by_label("✦ Сгенерировать").rect();
+    assert!(button.max.y < 860.0, "Кнопка за границей окна: {button:?}");
+    assert_eq!(h.state().ai.idea.lines().count(),1500);
+}

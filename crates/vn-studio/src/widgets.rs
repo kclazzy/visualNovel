@@ -185,3 +185,10 @@ pub fn api_key(ui: &mut Ui, label: &str, key: &mut String) {
         });
     });
 }
+
+pub fn manuscript_field(ui: &mut Ui, id: &str, value: &mut String, rows: usize, hint: &str) {
+    let height = ui.text_style_height(&egui::TextStyle::Body) * rows as f32 + 12.0;
+    egui::ScrollArea::vertical().id_salt(id).max_height(height).auto_shrink([false,true]).show(ui,|ui|{
+        ui.add(egui::TextEdit::multiline(value).desired_rows(rows).desired_width(f32::INFINITY).hint_text(hint));
+    });
+}

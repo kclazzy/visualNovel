@@ -18,6 +18,8 @@ pub enum Mode {
 }
 
 pub struct AiPanel {
+    idea_import: crate::manuscript::Importer,
+    wish_import: crate::manuscript::Importer,
     pub mode: Mode,
     pub idea: String,
     pub wish: String,
@@ -37,7 +39,7 @@ pub struct AiPanel {
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
+        Self { idea_import: Default::default(), wish_import: Default::default(), mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
     }
 }
 
@@ -272,7 +274,8 @@ impl AiPanel {
         });
         match self.mode {
             Mode::NewStory => {
-                ui.add(egui::TextEdit::multiline(&mut self.idea).desired_rows(5).desired_width(f32::INFINITY).hint_text("Идея истории: жанр, место, герои, чем всё может закончиться.\nНапример: «Детектив в приморском городке. Журналистка Вера ищет пропавшего смотрителя маяка. Три концовки»."));
+                crate::widgets::manuscript_field(ui,"idea",&mut self.idea,5,"Опишите жанр, место, героев и возможные финалы.");
+                self.idea_import.ui(ui,&mut self.idea);
                 row(ui, "Сцен", |ui| ui.add(egui::Slider::new(&mut self.scenes, 2..=20)));
             }
             Mode::Continue | Mode::Branch => {
@@ -302,7 +305,8 @@ impl AiPanel {
                         }
                     }
                 }
-                ui.add(egui::TextEdit::multiline(&mut self.wish).desired_rows(3).desired_width(f32::INFINITY).hint_text("Что должно произойти дальше (необязательно)"));
+                crate::widgets::manuscript_field(ui,"wish",&mut self.wish,3,"Что должно произойти дальше (необязательно)");
+                self.wish_import.ui(ui,&mut self.wish);
             }
         }
         row(ui, "Язык текста", |ui| ui.add(egui::TextEdit::singleline(&mut self.language).desired_width(120.0)));
@@ -356,7 +360,7 @@ impl AiPanel {
         let before = s.clone();
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical().id_salt("ai-left").show(&mut cols[0], |ui| self.settings_ui(ui, s, &p.brief));
-            self.generate_ui(&mut cols[1], &s.for_role("script"), p);
+            egui::ScrollArea::vertical().id_salt("ai-right").show(&mut cols[1], |ui| self.generate_ui(ui, &s.for_role("script"), p));
         });
         *s != before
     }

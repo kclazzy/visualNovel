@@ -34,6 +34,7 @@ struct Job {
 
 #[derive(Default)]
 pub struct ProductionPanel {
+    importer: crate::manuscript::Importer,
     pub routes: crate::routes_ui::RoutePanel,
     job: Option<Job>,
     deploy: Option<Receiver<Result<String, String>>>,
@@ -192,31 +193,12 @@ impl ProductionPanel {
             let before = p.brief.clone();
             ui.label("Рукопись или идея");
             ui.weak("Для генерации по главам поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
-            ui.add(
-                TextEdit::multiline(&mut p.brief.source)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            if ui.button("Загрузить текст (.txt, .md)").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Текст", &["txt", "md"]).pick_file() {
-                    match fs::read_to_string(path) {
-                        Ok(s) => p.brief.source = s,
-                        Err(e) => self.status = e.to_string(),
-                    }
-                }
-            }
+            crate::widgets::manuscript_field(ui,"source",&mut p.brief.source,5,"");
+            self.importer.ui(ui,&mut p.brief.source);
             ui.label("Закреплённые автором факты и дословные реплики");
-            ui.add(
-                TextEdit::multiline(&mut p.brief.facts)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
-            );
+            crate::widgets::manuscript_field(ui,"facts",&mut p.brief.facts,3,"");
             ui.label("План сцен и развилок");
-            ui.add(
-                TextEdit::multiline(&mut p.brief.plan)
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY),
-            );
+            crate::widgets::manuscript_field(ui,"plan",&mut p.brief.plan,4,"");
             ui.label("Художественный стиль");
             ui.text_edit_singleline(&mut p.brief.style);
             if let Some(scene) = p.current_scene() {
@@ -260,7 +242,7 @@ impl ProductionPanel {
                     ui.collapsing(guide.1,|ui|{
                         ui.label(guide.2);
                         ui.label("Дополнение автора для этого проекта");
-                        ui.text_edit_multiline(p.brief.instructions.entry(guide.0.to_string()).or_default());
+                        crate::widgets::manuscript_field(ui,guide.0,p.brief.instructions.entry(guide.0.to_string()).or_default(),3,"");
                     });
                 }
             });
