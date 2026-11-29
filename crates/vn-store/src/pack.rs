@@ -53,7 +53,7 @@ fn put_header(zip: &mut ZipWriter<Cursor<Vec<u8>>>, story: &Story, has_assets: b
 
 fn put_assets(zip: &mut ZipWriter<Cursor<Vec<u8>>>, story: &Story, dir: &Path) -> Result<(), String> {
     for asset in story.assets_used() {
-        let bytes = std::fs::read(dir.join(&asset)).map_err(|e| format!("Ресурс «{asset}» не прочитан: {e}"))?;
+        let bytes = crate::media::read(dir, &asset)?;
         put(zip, &asset, &bytes, false)?;
     }
     Ok(())
@@ -189,7 +189,7 @@ mod tests {
     fn project() -> (tempfile::TempDir, Story) {
         let tmp = tempfile::tempdir().unwrap();
         let mut story = crate::project::create(tmp.path(), "Пакет").unwrap();
-        std::fs::write(tmp.path().join("assets/backgrounds/room.png"), b"PNGDATA").unwrap();
+        std::fs::write(tmp.path().join("assets/backgrounds/room.png"), include_bytes!("../tests/media/frame.png")).unwrap();
         std::fs::write(tmp.path().join("assets/backgrounds/unused.png"), b"X").unwrap();
         story.scenes[0].events = vec![Event::new(EventKind::Background { image: "assets/backgrounds/room.png".into(), fade: 0.0 }), Event::new(EventKind::End { title: "Конец".into() })];
         (tmp, story)
@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(pack.story, story);
         assert_eq!(pack.manifest.story_version, 1);
         assert!(pack.manifest.has_assets);
-        assert_eq!(pack.asset("assets/backgrounds/room.png").unwrap(), b"PNGDATA");
+        assert_eq!(pack.asset("assets/backgrounds/room.png").unwrap(), include_bytes!("../tests/media/frame.png"));
         assert!(pack.asset("assets/backgrounds/unused.png").is_none());
     }
 
@@ -226,20 +226,20 @@ mod tests {
         assert_eq!((manifest.story_version, manifest.has_assets), (2, true));
         assert_eq!(pack.manifest, manifest);
         assert_eq!(pack.story.scenes[0].name, "Переименована");
-        assert_eq!(pack.asset("assets/backgrounds/room.png").unwrap(), b"PNGDATA");
+        assert_eq!(pack.asset("assets/backgrounds/room.png").unwrap(), include_bytes!("../tests/media/frame.png"));
     }
 
     #[test]
     fn assets_only_update_swaps_files_and_leaves_the_story_alone() {
         let (tmp, mut story) = project();
         let installed = build(&story, Some(tmp.path())).unwrap();
-        std::fs::write(tmp.path().join("assets/backgrounds/room.png"), b"REDRAWN").unwrap();
+        std::fs::write(tmp.path().join("assets/backgrounds/room.png"), include_bytes!("../tests/media/red.png")).unwrap();
         story.scenes[0].name = "Правка, которая не должна попасть к игроку".into();
         let update = build_assets(&story, tmp.path()).unwrap();
         assert!(Pack::open(update.clone()).err().unwrap().contains("только ресурсы"), "такой пакет нельзя принять за игру");
         let (merged, manifest) = merge_update(installed.clone(), update.clone()).unwrap();
         let pack = Pack::open(merged).unwrap();
-        assert_eq!(pack.asset("assets/backgrounds/room.png").unwrap(), b"REDRAWN");
+        assert_eq!(pack.asset("assets/backgrounds/room.png").unwrap(), include_bytes!("../tests/media/red.png"));
         assert_eq!(pack.story, Pack::open(installed.clone()).unwrap().story, "сценарий прежний");
         assert_eq!((manifest.story_version, manifest.has_assets), (1, true));
         story.meta.id = "other".into();
@@ -250,10 +250,10 @@ mod tests {
     fn full_update_replaces_everything() {
         let (tmp, mut story) = project();
         let installed = build(&story, Some(tmp.path())).unwrap();
-        std::fs::write(tmp.path().join("assets/backgrounds/room.png"), b"NEWPNG").unwrap();
+        std::fs::write(tmp.path().join("assets/backgrounds/room.png"), include_bytes!("../tests/media/red.png")).unwrap();
         story.meta.story_version = 2;
         let (merged, _) = merge_update(installed, build(&story, Some(tmp.path())).unwrap()).unwrap();
-        assert_eq!(Pack::open(merged).unwrap().asset("assets/backgrounds/room.png").unwrap(), b"NEWPNG");
+        assert_eq!(Pack::open(merged).unwrap().asset("assets/backgrounds/room.png").unwrap(), include_bytes!("../tests/media/red.png"));
     }
 
     #[test]

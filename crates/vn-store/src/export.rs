@@ -139,9 +139,10 @@ pub fn export_web(project: &Path, story: &Story) -> Result<PathBuf, String> {
     let name = safe_name(&story.meta.name);
     let out = project.join("builds").join(format!("{name}-web"));
     let e = io("Не удалось собрать веб-версию");
-    if out.exists() {
-        fs::remove_dir_all(&out).map_err(&e)?;
-    }
+    let builds = project.join("builds");
+    fs::create_dir_all(&builds).map_err(&e)?;
+    let transaction = tempfile::tempdir_in(&builds).map_err(&e)?;
+    let staged = transaction.path().join("web");
     let mut files: Vec<(String, Vec<u8>)> = WEB_FILES.iter().map(|(n, c)| (n.to_string(), c.as_bytes().to_vec())).collect();
     files[0].1 = String::from_utf8_lossy(&files[0].1).replace("<title>Визуальная новелла</title>", &format!("<title>{}</title>", html_escape(&story.meta.name))).into_bytes();
     files.push(("story.json".into(), serde_json::to_vec(story).map_err(|x| x.to_string())?));
@@ -153,7 +154,7 @@ pub fn export_web(project: &Path, story: &Story) -> Result<PathBuf, String> {
     });
     files.push(("manifest.webmanifest".into(), serde_json::to_vec_pretty(&manifest).map_err(|x| x.to_string())?));
     for asset in story.assets_used() {
-        let bytes = fs::read(project.join(&asset)).map_err(|err| format!("Ресурс «{asset}» не прочитан: {err}"))?;
+        let bytes = crate::media::read(project, &asset)?;
         files.push((asset, bytes));
     }
     let list: Vec<String> = std::iter::once("./".to_string()).chain(files.iter().map(|(n, _)| n.split('/').map(url_encode).collect::<Vec<_>>().join("/"))).collect();
@@ -162,13 +163,39 @@ pub fn export_web(project: &Path, story: &Story) -> Result<PathBuf, String> {
 
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (rel, bytes) in &files {
-        write_atomic(&out.join(rel), bytes).map_err(&e)?;
+        write_atomic(&staged.join(rel), bytes).map_err(&e)?;
         zip.start_file(rel.as_str(), zip::write::SimpleFileOptions::default()).map_err(|x| x.to_string())?;
         zip.write_all(bytes).map_err(&e)?;
     }
     let archive = zip.finish().map_err(|x| x.to_string())?.into_inner();
-    write_atomic(&project.join("builds").join(format!("{name}-web.zip")), &archive).map_err(&e)?;
+    let zip = transaction.path().join("game.zip");
+    fs::write(&zip, archive).map_err(&e)?;
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(builds.join(".web.lock")).map_err(&e)?;
+    lock.lock().map_err(&e)?;
+    let journal = builds.join(format!(".{name}-web.transaction"));
+    recover_web(&journal, &out).map_err(&e)?;
+    fs::rename(transaction.path(), &journal).map_err(&e)?;
+    let backup = journal.join("previous");
+    let install = (|| {
+        if out.exists() { fs::rename(&out, &backup)?; }
+        fs::rename(journal.join("web"), &out)?;
+        fs::rename(journal.join("game.zip"), builds.join(format!("{name}-web.zip")))
+    })();
+    recover_web(&journal, &out).map_err(&e)?;
+    install.map_err(&e)?;
     Ok(out)
+}
+
+/// Пока архив в журнале, фиксируемый выпуск ещё не установлен полностью.
+fn recover_web(journal: &Path, out: &Path) -> std::io::Result<()> {
+    if !journal.exists() { return Ok(()); }
+    let staged = journal.join("web");
+    let backup = journal.join("previous");
+    if journal.join("game.zip").exists() {
+        if !staged.exists() && out.exists() { fs::rename(out, staged)?; }
+        if backup.exists() { fs::rename(backup, out)?; }
+    }
+    fs::remove_dir_all(journal)
 }
 
 fn html_escape(s: &str) -> String {
@@ -190,7 +217,7 @@ mod tests {
     fn project() -> (tempfile::TempDir, Story) {
         let tmp = tempfile::tempdir().unwrap();
         let mut story = crate::project::create(tmp.path(), "Моя <новелла>").unwrap();
-        fs::write(tmp.path().join("assets/backgrounds/Комната 1.png"), b"PNG").unwrap();
+        fs::write(tmp.path().join("assets/backgrounds/Комната 1.png"), include_bytes!("../tests/media/frame.png")).unwrap();
         let say = |t: &str| Event::new(EventKind::Say { speaker: None, style: TextStyle::Narration, text: t.into(), expression: None, speed: None, sound: None, look: TextLook::default() });
         story.scenes[0].events = vec![Event::new(EventKind::Background { image: "assets/backgrounds/Комната 1.png".into(), fade: 0.0 }), say("Первая"), say("Вторая"), Event::new(EventKind::End { title: "Конец".into() })];
         (tmp, story)

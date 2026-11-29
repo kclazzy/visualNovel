@@ -6,3 +6,4 @@ pub mod fsutil;
 pub mod pack;
 pub mod project;
 pub mod saves;
+pub mod media;
