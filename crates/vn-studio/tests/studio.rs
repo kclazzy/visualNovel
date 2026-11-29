@@ -146,8 +146,8 @@ fn ai_draft_is_shown_first_and_added_only_on_confirmation() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = with_project(tmp.path(), NewKind::Ai);
     assert_eq!(h.state().project.as_ref().unwrap().tab, Tab::Ai, "проект «с ИИ» открывается на вкладке ИИ");
-    h.get_by_label_contains("Мини-инструкция");
-    h.get_by_label_contains("ЛОКАЛЬНЫЙ ИИ");
+    h.get_by_label("Подключение — Ollama (локально)");
+    h.get_by_label_contains("Установите Ollama");
     h.state_mut().ai.receive(Ok(REPLY.into()), Mode::NewStory, None);
     h.run();
     assert_eq!(story(&h).scenes.len(), 1, "до подтверждения проект не меняется");
@@ -309,4 +309,51 @@ fn automatic_release_of_a_pinned_scene_preserves_author_work() {
     let web=&p.built.as_ref().expect("выпуск через вкладку Производство").path;
     assert_eq!(serde_json::from_slice::<Story>(&std::fs::read(web.join("story.json")).unwrap()).unwrap(), original);
     assert!(vn_studio::production::load_brief(&p.dir).unwrap().locked.contains(&original.scenes[0].id));
+}
+
+#[test]
+fn replacing_a_hidden_api_key_and_switching_model_guides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Ai);
+    h.state_mut().cfg.ai.use_preset(6);
+    h.state_mut().cfg.ai.api_key = "old-example".into();
+    h.state_mut().cfg.ai.model = "sample-chat".into();
+    h.run();
+    click(&mut h, "Вставить ключ");
+    h.event(egui::Event::Paste("new-example".into()));
+    h.run();
+    assert_eq!(h.state().cfg.ai.api_key, "new-example");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.event(egui::Event::Copy);
+    h.step();
+    let copied = |h: &Harness<'_, Studio>| h.output().platform_output.commands.iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == "new-example"));
+    assert!(copied(&h), "Системный буфер получает выделенный текст скрытого поля");
+    h.get_by_label("Скопировать ключ").click();
+    h.step();
+    assert!(copied(&h), "Кнопка копирует ключ целиком");
+    h.get_by_label("Подключение — DeepSeek / sample-chat");
+    h.state_mut().cfg.ai.use_preset(0);
+    h.run();
+    h.get_by_label("Подключение — Ollama (локально)");
+    assert!(h.query_by_label("Подключение — DeepSeek / sample-chat").is_none());
+}
+
+#[test]
+fn every_text_connection_displays_its_own_setup_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Ai);
+    for (index, provider) in vn_studio::ai::PRESETS.iter().enumerate() {
+        let ai = &mut h.state_mut().cfg.ai;
+        ai.use_preset(index);
+        ai.model = "chosen-id".into();
+        h.run();
+        h.get_by_label(&format!("Подключение — {} / chosen-id", provider.name));
+        for (i, step) in provider.setup.iter().enumerate() {
+            h.get_by_label(&format!("{}. {step}", i + 1));
+        }
+        h.get_by_label_contains("5. В разделе");
+        h.get_by_label("Задания для chosen-id по этапам");
+    }
 }

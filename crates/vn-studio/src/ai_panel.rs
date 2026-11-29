@@ -29,7 +29,6 @@ pub struct AiPanel {
     pub message: Option<Result<String, String>>,
     job: Option<(Receiver<Reply>, Mode, Option<SceneId>)>,
     models_job: Option<Receiver<Result<Vec<String>, String>>>,
-    show_key: bool,
     source_story: Option<(vn_core::model::Story, crate::production::Brief)>,
     histories: Option<(vn_core::model::Story, crate::production::Brief, SceneId, Vec<(String,String)>)>,
     history: Option<usize>,
@@ -38,7 +37,7 @@ pub struct AiPanel {
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, show_key: false, source_story: None, histories: None, history: None, branch_label: String::new() }
+        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
     }
 }
 
@@ -127,7 +126,7 @@ impl AiPanel {
         }
     }
 
-    fn settings_ui(&mut self, ui: &mut Ui, s: &mut AiSettings) {
+    fn settings_ui(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
         ui.strong("Подключение ИИ");
         let before = s.preset;
         let mut preset = s.preset.min(PRESETS.len() - 1);
@@ -149,10 +148,7 @@ impl AiPanel {
             }
         });
         if !s.is_local() {
-            row(ui, "Ключ API", |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.api_key).password(!self.show_key).desired_width(210.0));
-                ui.toggle_value(&mut self.show_key, "●").on_hover_text("Показать ключ");
-            });
+            ui.push_id(preset, |ui| crate::widgets::api_key(ui, "Ключ API", &mut s.api_key));
         }
         row(ui, "Модель", |ui| {
             ui.add(egui::TextEdit::singleline(&mut s.model).desired_width(170.0).hint_text("название модели"));
@@ -184,13 +180,33 @@ impl AiPanel {
             ui.weak("Протокол: Anthropic");
         }
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(RichText::new("Мини-инструкция: как подключить ИИ").strong()).default_open(true).show(ui, |ui| {
-            let provider=&PRESETS[preset];
-            ui.label(provider.guide);
-            ui.hyperlink_to("Открыть сервис / документацию", provider.docs);
-            ui.label("Нажмите «Список моделей», затем выберите ID или введите его вручную.");
-
-        });
+        let provider = &PRESETS[preset];
+        let model = s.model.trim();
+        let selected = if model.is_empty() { provider.name.to_string() } else { format!("{} / {model}", provider.name) };
+        ui.strong(format!("Подключение — {selected}"));
+        ui.label(format!("1. {}", provider.setup[0]));
+        ui.hyperlink_to("Открыть сервис / документацию", provider.docs);
+        ui.label(format!("2. {}", provider.setup[1]));
+        if provider.local {
+            ui.label("3. Сверьте адрес локального сервера. На этом компьютере ключ не требуется.");
+        } else {
+            ui.label("3. Проверьте адрес сервера выше и нажмите «Вставить ключ».");
+        }
+        ui.label("4. Нажмите «Список моделей / проверить подключение». Выберите ID в меню рядом с полем «Модель» или введите его вручную.");
+        if !model.is_empty() {
+            ui.label(format!("5. В разделе «Модели по этапам» назначьте {model} на нужную задачу. Для пробы сгенерируйте черновик одной сцены."));
+        } else {
+            ui.label("5. После выбора модели назначьте её на нужный этап и проверьте генерацию одной сцены.");
+        }
+        if !model.is_empty() {
+            use crate::instructions::{PLAN, SCRIPT, STAGE, AUDIT, SEQUEL};
+            ui.collapsing(format!("Задания для {model} по этапам"), |ui| {
+                for (i, guide) in [PLAN, SCRIPT, STAGE, AUDIT, SEQUEL].into_iter().enumerate() {
+                    ui.strong(format!("{}. {}", i + 1, guide.1));
+                    ui.label(guide.task(brief));
+                }
+            });
+        }
         ui.collapsing("Модели по этапам",|ui|{
             for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон")] {
                 let config=s.for_role(id);
@@ -339,7 +355,7 @@ impl AiPanel {
         self.poll(ui);
         let before = s.clone();
         ui.columns(2, |cols| {
-            egui::ScrollArea::vertical().id_salt("ai-left").show(&mut cols[0], |ui| self.settings_ui(ui, s));
+            egui::ScrollArea::vertical().id_salt("ai-left").show(&mut cols[0], |ui| self.settings_ui(ui, s, &p.brief));
             self.generate_ui(&mut cols[1], &s.for_role("script"), p);
         });
         *s != before

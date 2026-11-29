@@ -235,8 +235,21 @@ impl ProductionPanel {
             }
             ui.collapsing("Модели графики и озвучки",|ui|{
                 ui.checkbox(&mut p.brief.media.variants,"Создавать новые эмоции по эталонному портрету");
-                for (label,id) in [("Фон",&mut p.brief.media.background),("Портрет",&mut p.brief.media.portrait),("Речь",&mut p.brief.media.speech)]{ui.label(label);ui.text_edit_singleline(id);}
-                ui.label("Графика: укажите модель Images API с поддержкой PNG и прозрачного фона. Для речи ElevenLabs введите ID модели eleven_… и voice_id каждого героя; ключ ElevenLabs вводится ниже.");
+                for (label,id) in [("Фон",&mut p.brief.media.background),("Портрет",&mut p.brief.media.portrait),("Речь",&mut p.brief.media.speech)] {
+                    ui.label(label);
+                    ui.text_edit_singleline(id);
+                    ui.strong(format!("Настройка — {label} / {id}"));
+                    let (setup, test, url) = match label {
+                        "Речь" if id.starts_with("eleven_") => ("Получите ключ ElevenLabs и вставьте в поле ElevenLabs ниже.", "Выберите voice_id из библиотеки ElevenLabs и укажите его в поле голоса. Проверьте реплику героя.", "https://elevenlabs.io/docs/overview/models"),
+                        "Речь" => ("Получите ключ OpenAI и вставьте в поле OpenAI ниже.", "Введите имя голоса, доступного этой Speech-модели. Проверьте произношение на короткой реплике.", "https://developers.openai.com/api/docs/guides/text-to-speech"),
+                        "Портрет" => ("Получите ключ OpenAI и вставьте в поле OpenAI ниже.", "Выберите Images-модель с поддержкой прозрачного фона. Для новых эмоций включите вариант по эталонному портрету.", "https://developers.openai.com/api/docs/guides/image-generation"),
+                        _ => ("Получите ключ OpenAI и вставьте в поле OpenAI ниже.", "Выберите Images-модель с выводом PNG. Задайте стиль в поле проекта и проверьте фон одной сцены.", "https://developers.openai.com/api/docs/guides/image-generation"),
+                    };
+                    ui.label(format!("1. {setup}"));
+                    ui.hyperlink_to("Каталог и документация",url);
+                    ui.label(format!("2. {test}"));
+                    ui.label("3. В разделе готовности проверьте доступ к моделям, затем запустите постановку.");
+                }
                 ui.label("Голос по умолчанию (для новых героев)");
                 ui.text_edit_singleline(&mut p.brief.media.default_voice);
                 if p.brief.media.speech.starts_with("eleven_"){ui.add(egui::Slider::new(&mut p.brief.media.voice_speed,0.7..=1.2).text("Темп ElevenLabs"));}
@@ -258,17 +271,13 @@ impl ProductionPanel {
             }
             ui.separator();
             ui.label("Текстовая модель задаётся на вкладке «ИИ». Для иллюстраций и синтеза речи используется OpenAI.");
-            ui.add(
-                TextEdit::singleline(&mut self.media_key)
-                    .password(true)
-                    .hint_text("Ключ OpenAI для графики и речи"),
-            );
-            ui.collapsing("Звуки окружения", |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.ambience_key)
-                        .password(true)
-                        .hint_text("Ключ ElevenLabs (необязательно)"),
-                );
+            crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);
+            ui.collapsing("Ключ ElevenLabs для речи и окружения", |ui| {
+                crate::widgets::api_key(ui, "Ключ ElevenLabs", &mut self.ambience_key);
+                ui.label("1. Создайте ключ ElevenLabs с доступом к нужной функции.");
+                ui.label("2. Вставьте ключ выше. Для озвучки укажите модель eleven_… и voice_id в настройках речи.");
+                ui.label("3. Запустите постановку одной сцены и прослушайте результат.");
+                ui.hyperlink_to("Документация ElevenLabs", "https://elevenlabs.io/docs");
             });
             let media=p.brief.media.clone();
             self.routes.ui(ui,p,||Providers{text_ai:settings.clone(),media:media.clone(),media_key:self.media_key.clone(),ambience_key:self.ambience_key.clone(),paused:Default::default()});
