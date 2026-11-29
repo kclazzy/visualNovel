@@ -155,3 +155,33 @@ pub fn reveal(path: &std::path::Path) {
     };
     let _ = std::process::Command::new(program).arg(path).spawn();
 }
+
+/// Явные действия с системным буфером работают и при скрытом значении.
+pub fn api_key(ui: &mut Ui, label: &str, key: &mut String) {
+    ui.push_id(label, |ui| {
+        let id = ui.make_persistent_id("key");
+        let visible_id = id.with("visible");
+        let visible = ui.data(|data| data.get_temp::<bool>(visible_id)).unwrap_or(false);
+        ui.label(label);
+        let mut field = egui::TextEdit::singleline(key).id(id).password(!visible).desired_width(240.0).show(ui);
+        if !visible && field.response.has_focus() && ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+            if let Some(range) = field.cursor_range.filter(|r| !r.is_empty()) {
+                ui.ctx().copy_text(range.slice_str(key).to_owned());
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Вставить ключ").clicked() {
+                field.response.request_focus();
+                field.state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(key)));
+                field.state.store(ui.ctx(), id);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            if ui.add_enabled(!key.is_empty(), egui::Button::new("Скопировать ключ")).clicked() {
+                ui.ctx().copy_text(key.clone());
+            }
+            if ui.button(if visible { "Скрыть" } else { "Показать" }).clicked() {
+                ui.data_mut(|data| data.insert_temp(visible_id, !visible));
+            }
+        });
+    });
+}
