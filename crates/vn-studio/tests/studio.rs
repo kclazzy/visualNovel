@@ -319,6 +319,14 @@ fn replacing_a_hidden_api_key_and_switching_model_guides() {
     h.state_mut().cfg.ai.api_key = "old-example".into();
     h.state_mut().cfg.ai.model = "sample-chat".into();
     h.run();
+    h.get_by_role(egui::Role::PasswordInput);
+    h.get_by_label("Показать").click_accesskit();
+    h.run();
+    h.get_by_label("Скрыть");
+    assert!(h.query_by_role(egui::Role::PasswordInput).is_none());
+    h.get_by_label("Скрыть").click_accesskit();
+    h.run();
+    h.get_by_role(egui::Role::PasswordInput);
     click(&mut h, "Вставить ключ");
     h.event(egui::Event::Paste("new-example".into()));
     h.run();
