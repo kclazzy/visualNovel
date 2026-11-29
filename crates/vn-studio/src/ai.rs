@@ -13,23 +13,33 @@ pub enum Protocol {
 }
 
 pub struct Preset {
+    pub guide: &'static str,
+    pub docs: &'static str,
     pub name: &'static str,
     pub protocol: Protocol,
     pub base_url: &'static str,
     pub local: bool,
 }
 
-pub const PRESETS: [Preset; 6] = [
-    Preset { name: "Ollama (локально)", protocol: Protocol::OpenAi, base_url: "http://localhost:11434/v1", local: true },
-    Preset { name: "LM Studio (локально)", protocol: Protocol::OpenAi, base_url: "http://localhost:1234/v1", local: true },
-    Preset { name: "OpenAI (облако)", protocol: Protocol::OpenAi, base_url: "https://api.openai.com/v1", local: false },
-    Preset { name: "OpenRouter (облако)", protocol: Protocol::OpenAi, base_url: "https://openrouter.ai/api/v1", local: false },
-    Preset { name: "Anthropic (облако)", protocol: Protocol::Anthropic, base_url: "https://api.anthropic.com/v1", local: false },
-    Preset { name: "Другой OpenAI-совместимый", protocol: Protocol::OpenAi, base_url: "", local: false },
+pub const PRESETS: [Preset; 10] = [
+    Preset { guide: "ЛОКАЛЬНЫЙ ИИ. Установите Ollama, выполните ollama pull с именем модели из каталога. Запустите сервер и выберите скачанную модель.", docs: "https://ollama.com/library", name: "Ollama (локально)", protocol: Protocol::OpenAi, base_url: "http://localhost:11434/v1", local: true },
+    Preset { guide: "Откройте Discover, загрузите instruct-модель. В Developer включите Local Server и загрузите модель в память.", docs: "https://lmstudio.ai/docs/developer", name: "LM Studio (локально)", protocol: Protocol::OpenAi, base_url: "http://localhost:1234/v1", local: true },
+    Preset { guide: "В проекте OpenAI настройте биллинг API и создайте project API key. Выберите текстовую модель с поддержкой Chat Completions.", docs: "https://platform.openai.com/api-keys", name: "OpenAI (облако)", protocol: Protocol::OpenAi, base_url: "https://api.openai.com/v1", local: false },
+    Preset { guide: "Создайте API key и добавьте кредиты в OpenRouter. Выберите ID текстовой модели в формате поставщик/модель.", docs: "https://openrouter.ai/settings/keys", name: "OpenRouter (облако)", protocol: Protocol::OpenAi, base_url: "https://openrouter.ai/api/v1", local: false },
+    Preset { guide: "Создайте ключ в Claude Console и настройте оплату API. Выберите модель семейства Claude, например Sonnet для сценария или Opus для аудита. Редактор сам использует Messages API.", docs: "https://platform.claude.com/settings/keys", name: "Claude (Anthropic)", protocol: Protocol::Anthropic, base_url: "https://api.anthropic.com/v1", local: false },
+    Preset { guide: "Введите базовый URL провайдера с поддержкой chat/completions. Вставьте его ключ и точный ID модели. Если список недоступен, ID можно ввести вручную.", docs: "https://platform.openai.com/docs/api-reference/chat", name: "Другой OpenAI-совместимый", protocol: Protocol::OpenAi, base_url: "", local: false },
+    Preset { guide: "Откройте DeepSeek Platform, создайте API key и проверьте баланс. Вставьте ключ и выберите доступный чат-ID из списка моделей DeepSeek.", docs: "https://platform.deepseek.com/api_keys", name: "DeepSeek", protocol: Protocol::OpenAi, base_url: "https://api.deepseek.com/v1", local: false },
+    Preset { guide: "Создайте Gemini API key в Google AI Studio. Вставьте ключ, выберите текстовую Gemini-модель из списка или введите ID из каталога. Используется совместимый API Google.", docs: "https://aistudio.google.com/apikey", name: "Google Gemini", protocol: Protocol::OpenAi, base_url: "https://generativelanguage.googleapis.com/v1beta/openai", local: false },
+    Preset { guide: "Создайте ключ API в Mistral La Plateforme и активируйте доступ к моделям для рабочего пространства. Выберите доступную чат-модель Mistral.", docs: "https://console.mistral.ai/api-keys/", name: "Mistral AI", protocol: Protocol::OpenAi, base_url: "https://api.mistral.ai/v1", local: false },
+    Preset { guide: "В GroqCloud создайте API key. Вставьте ключ и выберите доступную текстовую модель Groq. При ответе 429 проверьте лимиты аккаунта.", docs: "https://console.groq.com/keys", name: "Groq", protocol: Protocol::OpenAi, base_url: "https://api.groq.com/openai/v1", local: false },
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiSettings {
+    #[serde(default)]
+    connections: std::collections::BTreeMap<usize,(String,String,String)>,
+    #[serde(default)]
+    roles: std::collections::BTreeMap<String,(usize,String)>,
     pub preset: usize,
     pub protocol: Protocol,
     pub base_url: String,
@@ -39,17 +49,27 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { preset: 0, protocol: PRESETS[0].protocol, base_url: PRESETS[0].base_url.into(), api_key: String::new(), model: String::new() }
+        Self { connections: Default::default(), roles: Default::default(), preset: 0, protocol: PRESETS[0].protocol, base_url: PRESETS[0].base_url.into(), api_key: String::new(), model: String::new() }
     }
 }
 
 impl AiSettings {
     pub fn use_preset(&mut self, index: usize) {
+        self.connections.insert(self.preset,(self.base_url.clone(),self.api_key.clone(),self.model.clone()));
         let p = &PRESETS[index];
-        self.preset = index;
-        self.protocol = p.protocol;
-        self.base_url = p.base_url.into();
-        self.model.clear();
+        self.preset=index;
+        self.protocol=p.protocol;
+        (self.base_url,self.api_key,self.model)=self.connections.get(&index).cloned().unwrap_or_else(||(p.base_url.into(),String::new(),String::new()));
+    }
+    pub fn assign_role(&mut self,role:&str){self.roles.insert(role.into(),(self.preset,self.model.clone()));}
+    pub fn clear_role(&mut self,role:&str){self.roles.remove(role);}
+    pub fn for_role(&self,role:&str)->Self{
+        let mut settings=self.clone();
+        if let Some((preset,model))=self.roles.get(role).filter(|(p,_)|*p<PRESETS.len()){
+            settings.use_preset(*preset);
+            settings.model=model.clone();
+        }
+        settings
     }
     pub fn is_local(&self) -> bool {
         PRESETS.get(self.preset).is_some_and(|p| p.local)
@@ -168,36 +188,6 @@ pub fn list_models(s: &AiSettings) -> Result<Vec<String>, String> {
     let (status, reply) = send(&models_request(s))?;
     models_reply(status, &reply)
 }
-
-pub const GUIDE: &str = "\
-ЛОКАЛЬНЫЙ ИИ (бесплатно, работает без интернета, текст не покидает компьютер)
- 1. Установите Ollama с сайта ollama.com (или LM Studio с lmstudio.ai).
- 2. Скачайте модель. Для Ollama: откройте «Командную строку» и выполните
-      ollama pull <название модели>
-    Название выберите в каталоге на ollama.com. Чем больше модель, тем лучше текст,
-    но тем больше нужно памяти: для 8 ГБ ОЗУ берите модели до 4 ГБ.
-    В LM Studio: скачайте модель во вкладке поиска и включите «Local Server».
- 3. Здесь выберите «Ollama (локально)» или «LM Studio (локально)».
-    Адрес подставится сам, ключ не нужен.
- 4. Нажмите «Список моделей» и выберите скачанную модель.
-
-ОБЛАЧНЫЙ ИИ (лучше качество, платно по тарифу сервиса, нужен интернет)
- 1. Зарегистрируйтесь в сервисе: OpenAI, OpenRouter или Anthropic.
- 2. В личном кабинете создайте ключ API и пополните баланс, если сервис этого требует.
- 3. Здесь выберите сервис, вставьте ключ в поле «Ключ API».
- 4. Нажмите «Список моделей» и выберите модель.
- Ключ хранится только на этом компьютере, в настройках редактора, и в проект
- или собранную игру не попадает. Текст вашей идеи отправляется выбранному сервису.
-
-ДРУГОЙ СЕРВИС
- Подойдёт любой сервер с OpenAI-совместимым API (llama.cpp, KoboldCpp, vLLM и т. п.):
- выберите «Другой OpenAI-совместимый» и введите адрес, оканчивающийся на /v1.
-
-ЧТО ДЕЛАЕТ ИИ
- • «Новая история» — по вашей идее создаёт сцены, реплики, выборы и концовки.
- • «Продолжить сцену» — дописывает реплики в выбранную сцену.
- Результат сначала показывается для просмотра и добавляется в проект только по кнопке.
- Всё созданное можно править вручную, а действие — отменить (Ctrl+Z).";
 
 #[cfg(test)]
 mod tests {

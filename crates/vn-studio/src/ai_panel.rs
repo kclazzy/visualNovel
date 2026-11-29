@@ -137,8 +137,15 @@ impl AiPanel {
         if preset != before {
             s.use_preset(preset);
             self.models.clear();
+            self.models_job=None;
         }
-        row(ui, "Адрес сервера", |ui| ui.add(egui::TextEdit::singleline(&mut s.base_url).desired_width(250.0).hint_text("http://…/v1")));
+        row(ui, "Адрес сервера", |ui| {
+            if ui.add(egui::TextEdit::singleline(&mut s.base_url).desired_width(250.0).hint_text("http://…/v1")).changed() {
+                s.api_key.clear();
+                self.models.clear();
+                self.models_job=None;
+            }
+        });
         if !s.is_local() {
             row(ui, "Ключ API", |ui| {
                 ui.add(egui::TextEdit::singleline(&mut s.api_key).password(!self.show_key).desired_width(210.0));
@@ -176,7 +183,21 @@ impl AiPanel {
         }
         ui.add_space(6.0);
         egui::CollapsingHeader::new(RichText::new("Мини-инструкция: как подключить ИИ").strong()).default_open(true).show(ui, |ui| {
-            ui.label(RichText::new(ai::GUIDE).size(12.5));
+            let provider=&PRESETS[preset];
+            ui.label(provider.guide);
+            ui.hyperlink_to("Открыть сервис / документацию", provider.docs);
+            ui.label("Нажмите «Список моделей», затем выберите ID или введите его вручную.");
+
+        });
+        ui.collapsing("Модели по этапам",|ui|{
+            for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон")] {
+                let config=s.for_role(id);
+                ui.label(format!("{name} — {} / {}",PRESETS[config.preset.min(PRESETS.len()-1)].name,config.model));
+                ui.push_id(id,|ui|ui.horizontal(|ui|{
+                    if ui.add_enabled(s.missing().is_none(),egui::Button::new("Назначить выбранную")).clicked(){s.assign_role(id);}
+                    if ui.button("Следовать общему выбору").clicked(){s.clear_role(id);}
+                }));
+            }
         });
     }
 
@@ -261,7 +282,8 @@ impl AiPanel {
                     _ => draft::story_prompt(&self.idea, self.scenes, &self.language),
                 };
                 let context = scene.as_ref().filter(|_| self.mode != Mode::NewStory).map(|sc| crate::production::route_context(&p.story,sc,&p.brief)).unwrap_or_else(|| p.brief.facts.clone());
-                let user = format!("{user}\n{context}");
+                let guide=match self.mode {Mode::NewStory=>crate::instructions::SCRIPT,Mode::Branch=>crate::instructions::BRANCH,Mode::Continue=>crate::instructions::DIALOG};
+                let user=guide.prompt(&p.brief,&format!("{user}\n{context}"));
                 let (tx, rx) = channel();
                 let settings = s.clone();
                 let system = if self.mode == Mode::Continue { draft::LINES_PROMPT } else { draft::SYSTEM_PROMPT };
@@ -294,7 +316,7 @@ impl AiPanel {
         let before = s.clone();
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical().id_salt("ai-left").show(&mut cols[0], |ui| self.settings_ui(ui, s));
-            self.generate_ui(&mut cols[1], s, p);
+            self.generate_ui(&mut cols[1], &s.for_role("script"), p);
         });
         *s != before
     }

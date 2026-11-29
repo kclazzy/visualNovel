@@ -134,3 +134,19 @@ fn update_button_handles_no_releases_same_version_and_broken_download() {
     assert!(update::install_to(&missing, tmp.path()).unwrap_err().contains("404"));
     assert_eq!(std::fs::read_to_string(tmp.path().join("vn-studio.exe")).unwrap(), "version 0", "неудачное обновление ничего не портит");
 }
+
+#[test]
+fn switching_clouds_isolates_keys_and_keeps_assigned_models() {
+    let mut s=AiSettings::default();
+    s.use_preset(4);
+    s.api_key="claude-key".into();s.model="reviewer".into();
+    s.assign_role("audit");
+    s.use_preset(6);
+    assert!(s.api_key.is_empty());
+    s.api_key="deep-key".into();s.model="writer".into();
+    assert_eq!(s.for_role("audit").api_key,"claude-key");
+    assert_eq!(s.for_role("script").api_key,"deep-key");
+    s.use_preset(4);
+    assert_eq!(s.api_key,"claude-key");
+    assert_eq!(s.model,"reviewer");
+}
