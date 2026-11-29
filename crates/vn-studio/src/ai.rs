@@ -21,7 +21,7 @@ pub struct Preset {
     pub local: bool,
 }
 
-pub const PRESETS: [Preset; 10] = [
+pub const PRESETS: [Preset; 14] = [
     Preset { guide: "ЛОКАЛЬНЫЙ ИИ. Установите Ollama, выполните ollama pull с именем модели из каталога. Запустите сервер и выберите скачанную модель.", docs: "https://ollama.com/library", name: "Ollama (локально)", protocol: Protocol::OpenAi, base_url: "http://localhost:11434/v1", local: true },
     Preset { guide: "Откройте Discover, загрузите instruct-модель. В Developer включите Local Server и загрузите модель в память.", docs: "https://lmstudio.ai/docs/developer", name: "LM Studio (локально)", protocol: Protocol::OpenAi, base_url: "http://localhost:1234/v1", local: true },
     Preset { guide: "В проекте OpenAI настройте биллинг API и создайте project API key. Выберите текстовую модель с поддержкой Chat Completions.", docs: "https://platform.openai.com/api-keys", name: "OpenAI (облако)", protocol: Protocol::OpenAi, base_url: "https://api.openai.com/v1", local: false },
@@ -32,6 +32,10 @@ pub const PRESETS: [Preset; 10] = [
     Preset { guide: "Создайте Gemini API key в Google AI Studio. Вставьте ключ, выберите текстовую Gemini-модель из списка или введите ID из каталога. Используется совместимый API Google.", docs: "https://aistudio.google.com/apikey", name: "Google Gemini", protocol: Protocol::OpenAi, base_url: "https://generativelanguage.googleapis.com/v1beta/openai", local: false },
     Preset { guide: "Создайте ключ API в Mistral La Plateforme и активируйте доступ к моделям для рабочего пространства. Выберите доступную чат-модель Mistral.", docs: "https://console.mistral.ai/api-keys/", name: "Mistral AI", protocol: Protocol::OpenAi, base_url: "https://api.mistral.ai/v1", local: false },
     Preset { guide: "В GroqCloud создайте API key. Вставьте ключ и выберите доступную текстовую модель Groq. При ответе 429 проверьте лимиты аккаунта.", docs: "https://console.groq.com/keys", name: "Groq", protocol: Protocol::OpenAi, base_url: "https://api.groq.com/openai/v1", local: false },
+    Preset { guide: "Создайте API key в xAI Console и пополните баланс команды. Вставьте ключ, откройте список моделей и выберите доступную текстовую Grok. Для проверки назначьте её редактором одной сцены.", docs: "https://docs.x.ai", name: "xAI (Grok)", protocol: Protocol::OpenAi, base_url: "https://api.x.ai/v1", local: false },
+    Preset { guide: "Создайте ключ Together AI и проверьте баланс. Выберите чат-модель с serverless-доступом. Скопируйте полный ID из каталога вместе с именем организации. Проверьте модель на диалоге двух героев.", docs: "https://docs.together.ai/docs/openai-api-compatibility", name: "Together AI", protocol: Protocol::OpenAi, base_url: "https://api.together.xyz/v1", local: false },
+    Preset { guide: "Создайте ключ Fireworks AI. Введите полный ID чат-модели вида accounts/fireworks/models/… из каталога или ID своего развёртывания. Проверьте генерацию плана короткой главы.", docs: "https://docs.fireworks.ai/tools-sdks/openai-compatibility", name: "Fireworks AI", protocol: Protocol::OpenAi, base_url: "https://api.fireworks.ai/inference/v1", local: false },
+    Preset { guide: "Активируйте Alibaba Cloud Model Studio и создайте API key в регионе Singapore. Для другого региона укажите его совместимый адрес. Выберите доступный текстовый Qwen по ID из каталога своего региона.", docs: "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope", name: "Qwen (Model Studio)", protocol: Protocol::OpenAi, base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", local: false },
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -150,3 +150,29 @@ fn switching_clouds_isolates_keys_and_keeps_assigned_models() {
     assert_eq!(s.api_key,"claude-key");
     assert_eq!(s.model,"reviewer");
 }
+
+#[test]
+fn additional_providers_support_catalog_chat_and_roles() {
+    for (name, url) in [
+        ("xAI (Grok)", "https://api.x.ai/v1"),
+        ("Together AI", "https://api.together.xyz/v1"),
+        ("Fireworks AI", "https://api.fireworks.ai/inference/v1"),
+        ("Qwen (Model Studio)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+    ] {
+        let index = ai::PRESETS.iter().position(|p| p.name == name).expect(name);
+        let mut s = AiSettings::default();
+        s.use_preset(index);
+        assert_eq!(s.base_url, url);
+        let (base, seen) = serve(vec![
+            ("/v1/models", 200, br#"{"data":[{"id":"test-model"}]}"#.to_vec()),
+            ("/v1/chat/completions", 200, br#"{"choices":[{"message":{"content":"ok"}}]}"#.to_vec()),
+        ]);
+        s = local_ai(&base, index, "test-key");
+        s.assign_role("audit");
+        s.use_preset(0);
+        let role = s.for_role("audit");
+        assert_eq!(ai::list_models(&role).unwrap(), ["test-model"]);
+        assert_eq!(ai::ask(&role, "canon", "scene").unwrap(), "ok");
+        assert!(seen.lock().unwrap().iter().all(|(_, h, _)| h.to_lowercase().contains("authorization: bearer test-key")));
+    }
+}
