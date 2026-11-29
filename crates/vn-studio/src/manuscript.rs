@@ -365,6 +365,17 @@ mod tests {
     }
 
     #[test]
+    fn excessive_xml_complexity_is_rejected_even_when_the_document_has_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("complex.docx");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        write!(zip, r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Глава</w:t></w:r></w:p>{}</w:body></w:document>"#, "<x/>".repeat(500_000)).unwrap();
+        zip.finish().unwrap();
+        assert!(Material::read(&path).is_err());
+    }
+
+    #[test]
     fn invalid_documents_are_rejected() {
         let tmp = tempfile::tempdir().unwrap();
         for (name, bytes) in [
