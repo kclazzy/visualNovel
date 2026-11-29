@@ -708,6 +708,7 @@ impl Studio {
                 }
             }
         });
+        if let Some(path)=self.production.routes.open.take(){self.open_project(&path);}
         let now = ui.input(|i| i.time);
         if let Some(p) = &mut self.project {
             if p.tab != Tab::Preview {

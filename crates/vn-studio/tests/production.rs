@@ -130,3 +130,100 @@ fn second_author_releases_a_new_route_from_a_portable_project() {
     player.advance();
     assert_eq!(player.pending(), &Pending::Ended("Продолжение".into()));
 }
+
+#[test]
+fn sequel_and_editor_get_only_the_selected_timeline_and_stage_instructions() {
+    use vn_core::draft;
+    use vn_studio::{instructions, routes};
+    let mut s = Story::new("Два исхода");
+    let input = r#"{"scenes":[{"key":"a","name":"Выбор","choices":[{"text":"Верить","goto":"b"},{"text":"Уйти","goto":"c"}]},{"key":"b","name":"Лес","lines":[{"text":"Секрет леса"}],"ending":"Лес"},{"key":"c","name":"Море","lines":[{"text":"Секрет моря"}],"ending":"Море"}]}"#;
+    draft::apply_draft(&mut s, &draft::parse_draft(input).unwrap());
+    let paths = routes::explore(&s, None).unwrap().paths;
+    assert_eq!(paths.len(), 2);
+    let mut b = Brief::default();
+    b.instructions.insert("audit".into(), "Проверь долг Алисы".into());
+    b.route_facts.insert(paths[0].key.clone(), "Алиса вернула долг".into());
+    struct Reviewer(std::cell::RefCell<Vec<String>>);
+    impl Cloud for Reviewer {
+        fn text(&self, system: &str, prompt: &str) -> Result<String, String> {
+            self.0.borrow_mut().push(prompt.to_string());
+            if system == draft::SYSTEM_PROMPT {
+                Ok(r#"{"scenes":[{"key":"sequel","name":"Глава","lines":[{"text":"Дальше"}],"ending":"Финал"}]}"#.into())
+            } else {
+                Ok("Сводка".into())
+            }
+        }
+        fn asset(&self, _: Media, _: &str) -> Result<Vec<u8>, String> {
+            unreachable!()
+        }
+    }
+    let cloud = Reviewer(Default::default());
+    routes::audit(&paths, &b, &cloud).unwrap();
+    {
+        let prompts = cloud.0.borrow();
+        assert!(prompts[0].contains("Секрет леса") && !prompts[0].contains("Секрет моря"));
+        assert!(prompts[1].contains("Секрет моря") && !prompts[1].contains("вернула долг"));
+        assert!(prompts.iter().all(|p| p.contains("Проверь долг Алисы")));
+    }
+    let (part, brief) = routes::sequel(&s, &paths, &b, &cloud).unwrap();
+    assert_ne!(part.meta.id, s.meta.id);
+    assert_eq!(brief.canon.len(), 2);
+    assert_eq!(routes::explore(&part, None).unwrap().paths.len(), 2);
+    let tmp = tempfile::tempdir().unwrap();
+    let created = routes::write_sequel(tmp.path(), tmp.path(), &part, &brief).unwrap();
+    assert_eq!(vn_store::project::load(&created).unwrap().story, part);
+    assert_eq!(instructions::ALL.len(), 13);
+}
+
+#[test]
+fn author_instructions_reach_the_matching_generation_stages() {
+    use std::cell::RefCell;
+    use vn_studio::instructions;
+    #[derive(Default)]
+    struct Spy {
+        inputs: RefCell<Vec<String>>,
+    }
+    impl Cloud for Spy {
+        fn text(&self, system: &str, input: &str) -> Result<String, String> {
+            self.inputs.borrow_mut().push(input.into());
+            Ok(if system == vn_core::draft::SYSTEM_PROMPT {
+                r#"{"scenes":[{"key":"a","name":"Море","lines":[{"speaker":"Яна","text":"Жду."}],"ending":"Дом"}]}"#
+            } else if system == DIRECTOR {
+                r#"{"background":"берег","pause":0.3,"expression":"Основной"}"#
+            } else {
+                "План"
+            }
+            .into())
+        }
+        fn asset(&self, _: Media, input: &str) -> Result<Vec<u8>, String> {
+            self.inputs.borrow_mut().push(input.into());
+            Ok(vec![1])
+        }
+        fn speech(&self, text: &str, _: &str, instructions: &str) -> Result<Vec<u8>, String> {
+            assert_eq!(text, "Жду.");
+            self.inputs.borrow_mut().push(instructions.into());
+            Ok(vec![2])
+        }
+        fn ambience_enabled(&self) -> bool {
+            true
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let cloud = Spy::default();
+    let mut b = Brief {
+        source: "Море".into(),
+        ..Default::default()
+    };
+    for guide in instructions::ALL {
+        b.instructions.insert(guide.0.into(), format!("Автор [{}]", guide.0));
+    }
+    produce(tmp.path(), Story::new("Море"), &b, "spy", &cloud, &mut |_| {}).unwrap();
+    let inputs = cloud.inputs.borrow();
+    for id in ["plan", "script", "stage", "portrait", "background", "speech", "ambience"] {
+        assert_eq!(
+            inputs.iter().filter(|s| s.contains(&format!("Автор [{id}]"))).count(),
+            1,
+            "{id}"
+        );
+    }
+}

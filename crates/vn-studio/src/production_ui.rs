@@ -34,6 +34,7 @@ struct Job {
 
 #[derive(Default)]
 pub struct ProductionPanel {
+    pub routes: crate::routes_ui::RoutePanel,
     job: Option<Job>,
     deploy: Option<Receiver<Result<String, String>>>,
     media_key: String,
@@ -60,9 +61,15 @@ impl ProductionPanel {
             ambience_key: self.ambience_key.clone(),
             paused: self.paused.clone(),
             text_ai: settings.clone(),
+            media: brief.media.clone(),
             media_key: self.media_key.clone(),
         };
-        let model = format!("{} / {}", settings.base_url, settings.model);
+        let model = ["plan", "script", "stage", "audit"]
+            .map(|r| {
+                let s = settings.for_role(r);
+                format!("{} / {}", s.base_url, s.model)
+            })
+            .join("; ");
         let (tx, receiver) = mpsc::channel();
         self.job = Some(Job {
             receiver,
@@ -73,6 +80,14 @@ impl ProductionPanel {
         self.status = "Подготовка…".into();
         std::thread::spawn(move || {
             let result = (|| {
+                if matches!(step, Step::Stage | Step::Release)
+                    && story
+                        .scenes
+                        .iter()
+                        .any(|s| s.events.is_empty() && !brief.locked.contains(&s.id))
+                {
+                    providers.check_models(&brief.media, &["plan","script","stage"], true)?;
+                }
                 if step == Step::Plan || (brief.plan.trim().is_empty() && story.scenes.iter().all(|s| s.events.is_empty())) {
                     let _ = tx.send(Reply::Progress("План истории".into()));
                     brief.plan = production::plan(&dir, &brief, &model, &providers)?;
@@ -217,6 +232,24 @@ impl ProductionPanel {
                     }
                 }
             }
+            ui.collapsing("Модели графики и озвучки",|ui|{
+                ui.checkbox(&mut p.brief.media.variants,"Создавать новые эмоции по эталонному портрету");
+                for (label,id) in [("Фон",&mut p.brief.media.background),("Портрет",&mut p.brief.media.portrait),("Речь",&mut p.brief.media.speech)]{ui.label(label);ui.text_edit_singleline(id);}
+                ui.label("Графика: укажите модель Images API с поддержкой PNG и прозрачного фона. Для речи ElevenLabs введите ID модели eleven_… и voice_id каждого героя; ключ ElevenLabs вводится ниже.");
+                ui.label("Голос по умолчанию (для новых героев)");
+                ui.text_edit_singleline(&mut p.brief.media.default_voice);
+                if p.brief.media.speech.starts_with("eleven_"){ui.add(egui::Slider::new(&mut p.brief.media.voice_speed,0.7..=1.2).text("Темп ElevenLabs"));}
+                for c in &p.story.characters {ui.label(&c.name);ui.text_edit_singleline(p.brief.media.voices.entry(c.name.clone()).or_default());}
+            });
+            ui.collapsing("Инструкции ИИ по этапам",|ui|{
+                for guide in crate::instructions::ALL {
+                    ui.collapsing(guide.1,|ui|{
+                        ui.label(guide.2);
+                        ui.label("Дополнение автора для этого проекта");
+                        ui.text_edit_multiline(p.brief.instructions.entry(guide.0.to_string()).or_default());
+                    });
+                }
+            });
             if p.brief != before {
                 if let Err(e) = write_json(&p.dir.join(production::BRIEF), &p.brief) {
                     self.status = e.to_string();
@@ -236,7 +269,9 @@ impl ProductionPanel {
                         .hint_text("Ключ ElevenLabs (необязательно)"),
                 );
             });
-            let text_ready = settings.missing().is_none();
+            let media=p.brief.media.clone();
+            self.routes.ui(ui,p,||Providers{text_ai:settings.clone(),media:media.clone(),media_key:self.media_key.clone(),ambience_key:self.ambience_key.clone(),paused:Default::default()});
+
             let empty = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
             let ready = !empty || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
             let busy = self.job.is_some() || self.pending.is_some();
@@ -248,7 +283,7 @@ impl ProductionPanel {
                     (Step::Release, "Создать игру и собрать ZIP", ready),
                 ] {
                     if ui
-                        .add_enabled(!busy && text_ready && enabled, egui::Button::new(label))
+                        .add_enabled(!busy && settings.for_role(match step {Step::Plan=>"plan",Step::Script=>"script",_=>"stage"}).missing().is_none() && enabled, egui::Button::new(label))
                         .clicked()
                     {
                         self.start(step, p, settings);

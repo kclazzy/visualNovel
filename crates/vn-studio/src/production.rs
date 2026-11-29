@@ -1,5 +1,6 @@
 //! Рукопись, план, постановка и возобновляемые задания облачного производства.
 use crate::ai::{self, AiSettings};
+use crate::instructions as guide;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,6 @@ use std::{collections::BTreeSet, fs, io::Write, path::Path, time::Duration};
 use vn_core::{
     draft,
     model::*,
-    runtime::{Pending, Runtime},
     validate::{validate, Severity},
 };
 use vn_store::project;
@@ -20,11 +20,58 @@ pub const DIRECTOR: &str = r#"Ты режиссёр визуальной нов�
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Brief {
+    pub instructions: std::collections::BTreeMap<String, String>,
+    pub route_facts: std::collections::BTreeMap<String, String>,
+    pub media: MediaConfig,
+    pub audit: String,
+    pub canon: Vec<String>,
     pub source: String,
     pub facts: String,
     pub plan: String,
     pub style: String,
     pub locked: BTreeSet<SceneId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaConfig {
+    pub background: String,
+    pub portrait: String,
+    pub speech: String,
+    pub variants: bool,
+    pub default_voice: String,
+    pub voice_speed: f32,
+    pub voices: std::collections::BTreeMap<String, String>,
+}
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            variants: false,
+            default_voice: "alloy".into(),
+            voice_speed: 1.0,
+            background: "gpt-image-2.6-flare".into(),
+            portrait: "gpt-image-2.6-sunburst".into(),
+            speech: "gpt-4o-mini-tts".into(),
+            voices: Default::default(),
+        }
+    }
+}
+impl MediaConfig {
+    pub fn model(&self, kind: Media) -> &str {
+        match kind {
+            Media::Background => &self.background,
+            Media::Portrait => &self.portrait,
+            Media::Voice => &self.speech,
+            Media::Ambience => "elevenlabs/sound-generation/8s",
+        }
+    }
+    fn voice(&self, name: &str) -> &str {
+        self.voices
+            .get(name)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(self.default_voice.as_str())
+    }
 }
 
 pub fn load_brief(dir: &Path) -> Result<Brief, String> {
@@ -48,6 +95,12 @@ pub enum Media {
 }
 
 pub trait Cloud {
+    fn portrait_edit(&self, _prompt: &str, _reference: &[u8]) -> Result<Vec<u8>, String> {
+        Err("Этот провайдер не поддерживает редактирование портретов".into())
+    }
+    fn speech(&self, text: &str, _voice: &str, _instructions: &str) -> Result<Vec<u8>, String> {
+        self.asset(Media::Voice, text)
+    }
     fn ambience_enabled(&self) -> bool {
         false
     }
@@ -57,6 +110,7 @@ pub trait Cloud {
 
 pub struct Providers {
     pub text_ai: AiSettings,
+    pub media: MediaConfig,
     pub media_key: String,
     pub ambience_key: String,
     pub paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -73,12 +127,71 @@ impl Providers {
 }
 
 impl Cloud for Providers {
+    fn portrait_edit(&self, prompt: &str, reference: &[u8]) -> Result<Vec<u8>, String> {
+        self.check_active()?;
+        fetch_media(
+            "https://api.openai.com/v1",
+            &self.media_key,
+            Media::Portrait,
+            prompt,
+            &self.media.portrait,
+            "",
+            "",
+            Some(reference),
+        )
+    }
     fn ambience_enabled(&self) -> bool {
         !self.ambience_key.trim().is_empty()
     }
     fn text(&self, system: &str, prompt: &str) -> Result<String, String> {
         self.check_active()?;
-        ai::ask(&self.text_ai, system, prompt)
+        let role = if system == PLAN {
+            "plan"
+        } else if system == DIRECTOR {
+            "stage"
+        } else if system == draft::SYSTEM_PROMPT {
+            "script"
+        } else {
+            "audit"
+        };
+        ai::ask(&self.text_ai.for_role(role), system, prompt)
+    }
+    fn speech(&self, text: &str, voice: &str, instructions: &str) -> Result<Vec<u8>, String> {
+        self.check_active()?;
+        if self.media.speech.starts_with("eleven_") {
+            if self.ambience_key.trim().is_empty()
+                || !voice.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                || voice == "alloy"
+            {
+                return Err("Для ElevenLabs укажите ключ и voice_id героя.".into());
+            }
+            let mut res = ureq::post(format!("https://api.elevenlabs.io/v1/text-to-speech/{voice}"))
+                .header("xi-api-key", self.ambience_key.trim())
+                .header("Accept", "audio/mpeg")
+                .send_json(json!({"text":text,"model_id":self.media.speech,"voice_settings":{"speed":self.media.voice_speed}}))
+                .map_err(err)?;
+            let bytes = res
+                .body_mut()
+                .with_config()
+                .limit(32 * 1024 * 1024)
+                .read_to_vec()
+                .map_err(err)?;
+            return if bytes.is_empty() {
+                Err("Пустая запись речи".into())
+            } else {
+                Ok(bytes)
+            };
+        }
+        fetch_media(
+            "https://api.openai.com/v1",
+            &self.media_key,
+            Media::Voice,
+            text,
+            &self.media.speech,
+            voice,
+            instructions,
+            None,
+        )
     }
     fn asset(&self, kind: Media, prompt: &str) -> Result<Vec<u8>, String> {
         self.check_active()?;
@@ -107,23 +220,57 @@ impl Cloud for Providers {
         if self.media_key.trim().is_empty() {
             return Err("Укажите ключ OpenAI для создания недостающего изображения или озвучки.".into());
         }
-        fetch_media("https://api.openai.com/v1", &self.media_key, kind, prompt)
+        fetch_media(
+            "https://api.openai.com/v1",
+            &self.media_key,
+            kind,
+            prompt,
+            self.media.model(kind),
+            "alloy",
+            "",
+            None,
+        )
     }
 }
 
-fn fetch_media(base: &str, key: &str, kind: Media, prompt: &str) -> Result<Vec<u8>, String> {
-    let (endpoint, body) = match kind {
+fn fetch_media(
+    base: &str,
+    key: &str,
+    kind: Media,
+    prompt: &str,
+    model: &str,
+    voice: &str,
+    instructions: &str,
+    reference: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    let (mut endpoint, mut body) = match kind {
         Media::Voice => (
             "audio/speech",
-            json!({"model":"gpt-4o-mini-tts","voice":"alloy","input":prompt,"response_format":"mp3"}),
+            json!({"model":model,"voice":voice,"input":prompt,"response_format":"mp3"}),
         ),
         media => (
             "images/generations",
-            json!({"model":"gpt-image-1","prompt":prompt,"quality":"medium","n":1,
+            json!({"model":model,"prompt":prompt,"quality":"medium","n":1,
                 "size":if media == Media::Portrait {"1024x1536"} else {"1536x1024"},
                 "background":if media == Media::Portrait {"transparent"} else {"opaque"},"output_format":"png"}),
         ),
     };
+    if let Some(bytes) = reference {
+        let mime = if bytes.starts_with(b"\x89PNG") {
+            "image/png"
+        } else if bytes.starts_with(&[255, 216, 255]) {
+            "image/jpeg"
+        } else if bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            return Err("Эталон должен быть PNG, JPEG или WebP".into());
+        };
+        endpoint = "images/edits";
+        body["images"] = json!([{"image_url":format!("data:{mime};base64,{}",STANDARD.encode(bytes))}]);
+    }
+    if kind == Media::Voice && model.starts_with("gpt-") && !instructions.is_empty() {
+        body["instructions"] = json!(instructions);
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(600)))
         .build()
@@ -206,7 +353,7 @@ pub fn plan(dir: &Path, brief: &Brief, model: &str, cloud: &impl Cloud) -> Resul
         "Материал автора:\n{}\nЗакреплённые факты и реплики:\n{}",
         brief.source, brief.facts
     );
-    text(dir, model, cloud, PLAN, &prompt, |s| {
+    text(dir, model, cloud, PLAN, &guide::PLAN.prompt(brief, &prompt), |s| {
         if s.trim().is_empty() {
             Err("План пуст".into())
         } else {
@@ -220,30 +367,55 @@ pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, clou
         return Ok(story);
     }
     let prompt=format!("Создай связную короткую игру по материалу автора. Все сцены достижимы. Используй язык рукописи.\n{}\nПлан:\n{}\nОбязательные факты и цитаты:\n{}",brief.source,brief.plan,brief.facts);
-    let draft = text(dir, model, cloud, draft::SYSTEM_PROMPT, &prompt, |s| {
-        let d = draft::parse_draft(s)?;
-        draft::validate_exits(&d)?;
-        let mut check = Story::new("Проверка");
-        draft::apply_draft(&mut check, &d);
-        verify(dir, &check)?;
-        Ok(d)
-    })?;
+    let draft = text(
+        dir,
+        model,
+        cloud,
+        draft::SYSTEM_PROMPT,
+        &guide::SCRIPT.prompt(brief, &prompt),
+        |s| {
+            let d = draft::parse_draft(s)?;
+            draft::validate_exits(&d)?;
+            let mut check = Story::new("Проверка");
+            draft::apply_draft(&mut check, &d);
+            verify(dir, &check)?;
+            Ok(d)
+        },
+    )?;
     draft::apply_draft(&mut story, &draft);
     Ok(story)
 }
 
-fn resource_path(kind: Media, prompt: &str) -> String {
-    let (folder, ext, model) = match kind {
-        Media::Ambience => ("sounds", "mp3", "elevenlabs/sound-generation/8s"),
-        Media::Background => ("backgrounds", "png", "gpt-image-1/background"),
-        Media::Portrait => ("characters", "png", "gpt-image-1/portrait"),
-        Media::Voice => ("sounds", "mp3", "gpt-4o-mini-tts/alloy"),
+fn resource_path(kind: Media, prompt: &str, media: &MediaConfig, voice: &str, instructions: &str) -> String {
+    let (folder, ext) = match kind {
+        Media::Portrait => ("characters", "png"),
+        Media::Background => ("backgrounds", "png"),
+        _ => ("sounds", "mp3"),
     };
-    format!("assets/{folder}/ai-{}.{ext}", hash(&[model, prompt]))
+    let model = match kind {
+        Media::Voice if media.speech.starts_with("eleven_") => format!("{}/{voice}/{}", media.speech, media.voice_speed),
+        Media::Voice => format!("{}/{voice}", media.speech),
+        _ => media.model(kind).to_owned(),
+    };
+    format!("assets/{folder}/ai-{}.{ext}", hash(&[&model, prompt, instructions]))
 }
-fn resource(dir: &Path, kind: Media, prompt: &str, cloud: &impl Cloud) -> Result<String, String> {
-    let rel = resource_path(kind, prompt);
-    cache(dir, &rel, || cloud.asset(kind, prompt))?;
+fn resource(
+    dir: &Path,
+    kind: Media,
+    prompt: &str,
+    cloud: &impl Cloud,
+    media: &MediaConfig,
+    voice: &str,
+    instructions: &str,
+) -> Result<String, String> {
+    let rel = resource_path(kind, prompt, media, voice, instructions);
+    cache(dir, &rel, || {
+        if kind == Media::Voice {
+            cloud.speech(prompt, voice, instructions)
+        } else {
+            cloud.asset(kind, prompt)
+        }
+    })?;
     Ok(rel)
 }
 
@@ -277,8 +449,8 @@ fn direct(
         .iter()
         .map(|c| (&c.name, c.expressions.iter().map(|e| &e.name).collect::<Vec<_>>()))
         .collect();
-    let request = json!({"scene":sc.name,"lines":lines,"cast":cast,"style":brief.style,"facts":brief.facts}).to_string();
-    text(dir, model, cloud, DIRECTOR, &request, |s| {
+    let request = json!({"new_expressions":if brief.media.variants{"Можно предложить новое выражение, подходящее к эмоциональному перелому."}else{"Выбери существующее выражение."},"scene":sc.name,"lines":lines,"cast":cast,"style":brief.style,"facts":brief.facts}).to_string();
+    text(dir, model, cloud, DIRECTOR, &guide::STAGE.prompt(brief, &request), |s| {
         let shot: Direction =
             serde_json::from_str(s.trim().trim_start_matches("```json").trim_end_matches("```").trim()).map_err(err)?;
         if shot.background.trim().is_empty() || !(0.0..=10.0).contains(&shot.pause) {
@@ -315,8 +487,11 @@ pub fn produce(
             let bg = resource(
                 dir,
                 Media::Background,
-                &format!("Фон визуальной новеллы. {}. {}", brief.style, shot.background),
+                &guide::BG.prompt(&brief, &format!("{}. {}", brief.style, shot.background)),
                 cloud,
+                &brief.media,
+                "",
+                "",
             )?;
             events.push(Event::new(EventKind::Background { image: bg, fade: 0.3 }));
             Some(shot)
@@ -332,8 +507,11 @@ pub fn produce(
             let sound = resource(
                 dir,
                 Media::Ambience,
-                &format!("Атмосфера места, без речи. {}. {}", sc.name, setting),
+                &guide::AMBIENCE.prompt(&brief, &format!("{}. {}", sc.name, setting)),
                 cloud,
+                &brief.media,
+                "",
+                "",
             )?;
             events.push(Event::new(EventKind::Sound {
                 file: sound,
@@ -370,16 +548,43 @@ pub fn produce(
                     let portrait = resource(
                         dir,
                         Media::Portrait,
-                        &format!(
-                            "Отдельный персонаж на прозрачном фоне, в полный рост. {}. {}. {}",
-                            brief.style, ch.name, ch.description
-                        ),
+                        &guide::PORTRAIT.prompt(&brief, &format!("{}. {}. {}", brief.style, ch.name, ch.description)),
                         cloud,
+                        &brief.media,
+                        "",
+                        "",
                     )?;
                     ch.expressions.push(Expression {
                         name: "Основной".into(),
                         image: portrait,
                     });
+                }
+                if brief.media.variants {
+                    if let Some(emotion) = shot
+                        .as_ref()
+                        .map(|s| s.expression.trim())
+                        .filter(|s| !s.is_empty() && !ch.expressions.iter().any(|e| e.name == *s))
+                    {
+                        let root = dir.join("assets").canonicalize().map_err(err)?;
+                        let source = dir.join(&ch.expressions[0].image).canonicalize().map_err(err)?;
+                        if !source.starts_with(root) {
+                            return Err("Эталон должен находиться в ресурсах проекта".into());
+                        }
+                        let reference = fs::read(source).map_err(err)?;
+                        let prompt =
+                            guide::PORTRAIT.prompt(&brief, &format!("{}: выражение лица — {emotion}. {}", ch.name, brief.style));
+                        let key = hash(&[
+                            &brief.media.portrait,
+                            &prompt,
+                            &STANDARD.encode(digest(&SHA256, &reference).as_ref()),
+                        ]);
+                        let image = format!("assets/characters/ai-{key}.png");
+                        cache(dir, &image, || cloud.portrait_edit(&prompt, &reference))?;
+                        ch.expressions.push(Expression {
+                            name: emotion.to_owned(),
+                            image,
+                        });
+                    }
                 }
                 if shown.insert(id.clone()) {
                     let expr = expression
@@ -403,11 +608,28 @@ pub fn produce(
                     event.delay = shot.as_ref().map_or(0.0, |s| s.pause);
                 }
                 let outdated = sound.as_ref().is_some_and(|p| {
-                    p.starts_with("assets/sounds/ai-") && (*p != resource_path(Media::Voice, text) || !dir.join(p).is_file())
+                    p.starts_with("assets/sounds/ai-")
+                        && (*p
+                            != resource_path(
+                                Media::Voice,
+                                text,
+                                &brief.media,
+                                brief.media.voice(&ch.name),
+                                &guide::SPEECH.task(&brief),
+                            )
+                            || !dir.join(p).is_file())
                 });
                 if sound.is_none() || outdated {
                     progress(format!("Озвучка — {}", ch.name));
-                    *sound = Some(resource(dir, Media::Voice, text, cloud)?);
+                    *sound = Some(resource(
+                        dir,
+                        Media::Voice,
+                        text,
+                        cloud,
+                        &brief.media,
+                        brief.media.voice(&ch.name),
+                        &guide::SPEECH.task(&brief),
+                    )?);
                 }
             }
             events.push(event);
@@ -432,20 +654,17 @@ pub fn verify(dir: &Path, story: &Story) -> Result<(), String> {
     if vn_core::analysis::reachable(story, start).len() != story.scenes.len() {
         return Err("Есть недостижимые сцены. Проверьте граф.".into());
     }
-    // Ограниченный прогон первого маршрута дополняет структурную проверку всего графа.
-    let mut rt = Runtime::new(story.clone());
-    for _ in 0..10000 {
-        match rt.pending() {
-            Pending::Ended(_) => return Ok(()),
-            Pending::Error(e) => return Err(e.clone()),
-            Pending::Choice => {
-                let id = rt.options().first().ok_or("Пустой выбор при прохождении")?.id.clone();
-                rt.choose(&id);
-            }
-            _ => rt.advance(),
-        }
+    let coverage = crate::routes::explore(story, None)?;
+    if !coverage.failures.is_empty() {
+        return Err(coverage.failures.join("\n"));
     }
-    Err("Первый маршрут не достиг концовки за 10 000 шагов. Проверьте циклы.".into())
+    if coverage.paths.is_empty() {
+        return Err(format!(
+            "Проверочное прохождение не достигло финала. {}",
+            coverage.notes.join(" ")
+        ));
+    }
+    Ok(())
 }
 
 /// Передаём автору исходники, включая неиспользованные материалы и рукопись.
@@ -597,6 +816,12 @@ mod tests {
                         .to_string()
                         .into_bytes(),
                 ),
+                (
+                    "/images/edits",
+                    json!({"data":[{"b64_json":STANDARD.encode(b"\x89PNG\r\n\x1a\n")}]})
+                        .to_string()
+                        .into_bytes(),
+                ),
                 ("/audio/speech", b"ID3 sample".to_vec()),
                 (
                     "/sites/selected/deploys",
@@ -633,8 +858,16 @@ mod tests {
                     let body: Value = serde_json::from_slice(&data).unwrap();
                     if path.contains("images") {
                         assert_eq!(body["background"], "transparent");
+                        assert_eq!(body["model"], MediaConfig::default().portrait);
+                        if path.ends_with("edits") {
+                            assert!(body["images"][0]["image_url"]
+                                .as_str()
+                                .unwrap()
+                                .starts_with("data:image/png;base64,"));
+                        }
                     } else {
                         assert_eq!(body["input"], "Hello");
+                        assert_eq!(body["instructions"], "Тихо");
                     }
                 }
                 write!(
@@ -646,10 +879,26 @@ mod tests {
                 stream.write_all(&reply).unwrap();
             }
         });
-        assert!(fetch_media(&base, "test", Media::Portrait, "Hero")
-            .unwrap()
-            .starts_with(b"\x89PNG"));
-        assert_eq!(fetch_media(&base, "test", Media::Voice, "Hello").unwrap(), b"ID3 sample");
+        assert!(
+            fetch_media(&base, "test", Media::Portrait, "Hero", "gpt-image-2.6-sunburst", "", "", None)
+                .unwrap()
+                .starts_with(b"\x89PNG")
+        );
+        fetch_media(
+            &base,
+            "test",
+            Media::Portrait,
+            "Исходный портрет, измените эмоцию",
+            &MediaConfig::default().portrait,
+            "",
+            "",
+            Some(b"\x89PNG\r\n\x1a\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            fetch_media(&base, "test", Media::Voice, "Hello", "gpt-4o-mini-tts", "alloy", "Тихо", None).unwrap(),
+            b"ID3 sample"
+        );
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("game.zip");
         fs::write(&archive, b"PK archive").unwrap();
@@ -657,5 +906,109 @@ mod tests {
             .unwrap()
             .contains("https://example.test"));
         handler.join().unwrap();
+    }
+}
+
+pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for sc in &story.scenes {
+        let background = sc
+            .events
+            .iter()
+            .any(|e| matches!(&e.kind,EventKind::Background{image,..} if files.contains(image)));
+        let mut voice = 0;
+        let mut portraits = BTreeSet::new();
+        for ev in &sc.events {
+            if let EventKind::Say {
+                speaker: Some(id),
+                sound,
+                ..
+            } = &ev.kind
+            {
+                if !sound.as_ref().is_some_and(|p| files.contains(p)) {
+                    voice += 1;
+                }
+                if let Some(c) = story.character(id) {
+                    if !c.expressions.iter().any(|e| files.contains(&e.image)) {
+                        portraits.insert(c.name.as_str());
+                    }
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        if sc.events.is_empty() {
+            missing.push("сценарий".into());
+        }
+        if !background {
+            missing.push("фон".into());
+        }
+        if !portraits.is_empty() {
+            missing.push(format!("портреты: {}", portraits.into_iter().collect::<Vec<_>>().join(", ")));
+        }
+        if voice > 0 {
+            missing.push(format!("озвучка: {voice}"));
+        }
+        lines.push(format!(
+            "{} — {}",
+            sc.name,
+            if missing.is_empty() {
+                "материалы готовы".into()
+            } else {
+                missing.join(", ")
+            }
+        ));
+    }
+    lines
+}
+
+impl Providers {
+    pub fn check_models(&self, media: &MediaConfig, roles: &[&str], check_media: bool) -> Result<(), String> {
+        {
+            let mut checked = BTreeSet::new();
+            for &role in roles {
+                let s = self.text_ai.for_role(role);
+                if let Some(msg) = s.missing() {
+                    return Err(format!("{role}: {msg}"));
+                }
+                if s.preset != 5 && checked.insert((s.base_url.clone(), s.model.clone())) {
+                    let names = ai::list_models(&s)?;
+                    if !names
+                        .iter()
+                        .any(|m| m == &s.model || m.strip_prefix("models/") == Some(&s.model))
+                    {
+                        return Err(format!("{role}: модель {} отсутствует в каталоге {}", s.model, s.base_url));
+                    }
+                }
+            }
+        }
+        if check_media {
+            let mut ids = BTreeSet::from([media.background.as_str(), media.portrait.as_str()]);
+            if !media.speech.starts_with("eleven_") {
+                ids.insert(media.speech.as_str());
+            }
+            if self.media_key.trim().is_empty() {
+                return Err("Введите ключ OpenAI для проверки медиа.".into());
+            }
+            for id in ids {
+                if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                    return Err(format!("Некорректный ID модели: {id}"));
+                }
+                ureq::get(format!("https://api.openai.com/v1/models/{id}"))
+                    .header("Authorization", format!("Bearer {}", self.media_key.trim()))
+                    .call()
+                    .map_err(|e| format!("Модель {id} недоступна: {e}"))?;
+            }
+            if media.speech.starts_with("eleven_") || self.ambience_enabled() {
+                let mut r = ureq::get("https://api.elevenlabs.io/v1/models")
+                    .header("xi-api-key", self.ambience_key.trim())
+                    .call()
+                    .map_err(err)?;
+                let models: Vec<Value> = r.body_mut().read_json().map_err(err)?;
+                if media.speech.starts_with("eleven_") && !models.iter().any(|m| m["model_id"] == media.speech) {
+                    return Err("Речевая модель отсутствует в каталоге ElevenLabs".into());
+                }
+            }
+        }
+        Ok(())
     }
 }
