@@ -68,7 +68,7 @@ impl RoutePanel {
                 if self.routes.paths.len() == 1 {
                     self.selected.insert(0);
                 }
-                format!("Финальных маршрутов: {}", self.routes.paths.len())
+                self.routes.summary(&p.story)
             }
             Ok(ResultData::Audit(report)) => {
                 p.brief.audit = report;
@@ -99,6 +99,24 @@ impl RoutePanel {
             |ui| {
                 for line in production::readiness(&p.story, &p.files) {
                     ui.label(line);
+                }
+                if ui.add_enabled(self.job.is_none(), egui::Button::new("Проверить файлы и прохождения")).clicked() {
+                    let (dir,story) = (p.dir.clone(),p.story.clone());
+                    self.launch(p,move || production::verify(&dir,&story).map(ResultData::Info));
+                }
+                if ui.add_enabled(self.job.is_none(),egui::Button::new("Испытать ИИ-аудитора · 2 запроса")).on_hover_text("Отправляет две короткие контрольные истории выбранной модели аудита. Облачный сервис может списать средства.").clicked() {
+                    let cloud = providers();
+                    self.launch(p,move || {
+                        let brief = Brief::default();
+                        let mut report = String::new();
+                        for (name,first) in [("Дом","Я отдал единственный ключ и ушёл без него."),("Сад","Я положил единственный ключ в карман.")] {
+                            let episode = format!("Между сценами других событий нет. Сцена 1. Лев: «{first}» Сцена 2. Лев: «Я достал тот же ключ из кармана и открыл дверь».");
+                            let reply = cloud.text("Ты редактор непрерывности.",&crate::instructions::AUDIT.prompt(&brief,&episode))?;
+                            report.push_str(&format!("{name}\n{reply}\n\n"));
+                        }
+                        report.push_str("Ответ для сверки: в «Доме» пропущено возвращение ключа. В «Саду» обе реплики согласуются.");
+                        Ok(ResultData::Info(report))
+                    });
                 }
                 if ui
                     .add_enabled(

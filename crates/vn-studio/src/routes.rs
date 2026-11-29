@@ -3,7 +3,7 @@ use crate::production::{Brief, Cloud};
 use serde::{Deserialize, Serialize};
 use vn_core::{
     model::*,
-    runtime::{Pending, Runtime},
+    runtime::{ChoiceRecord, Pending, Runtime},
     save::SaveFile,
 };
 
@@ -11,6 +11,9 @@ use vn_core::{
 pub struct Route {
     pub key: String,
     pub ending: String,
+    pub end_event: Option<EventId>,
+    pub end_scene: SceneId,
+    pub decisions: Vec<OptionId>,
     pub choices: Vec<String>,
     pub transcript: Vec<(SceneId, String)>,
     pub vars: Vars,
@@ -32,6 +35,75 @@ pub struct Routes {
     pub paths: Vec<Route>,
     pub notes: Vec<String>,
     pub failures: Vec<String>,
+}
+
+fn stable_key(choices: &[ChoiceRecord], scene: &SceneId, event: &Option<EventId>) -> String {
+    let ids: Vec<_> = choices.iter().map(|c| (&c.scene, &c.event, &c.option)).collect();
+    serde_json::to_string(&(ids, scene, event)).expect("route IDs serialize")
+}
+
+pub fn migrate_facts(brief: &mut Brief) {
+    for (old, note) in std::mem::take(&mut brief.route_facts) {
+        let key = serde_json::from_str::<(Vec<ChoiceRecord>, SceneId, Option<EventId>)>(&old)
+            .map(|(choices, scene, event)| stable_key(&choices, &scene, &event))
+            .unwrap_or(old);
+        let entry = brief.route_facts.entry(key).or_default();
+        if entry != &note {
+            if !entry.is_empty() {
+                entry.push('\n');
+            }
+            entry.push_str(&note);
+        }
+    }
+}
+
+/// Повторяем выборы до входа в нужную сцену. Более поздние реплики и выборы в контекст не попадают.
+pub fn history_at(story: &Story, route: &Route, target: &SceneId, brief: &Brief) -> Option<String> {
+    let mut rt = Runtime::new(story.clone());
+    let mut decisions = route.decisions.iter();
+    for _ in 0..10_000 {
+        if &rt.state.scene == target {
+            let endpoint = if target == &route.end_scene {
+                brief.route_facts.get(&route.key)
+            } else {
+                None
+            };
+            return Some(format!("Общие факты: {}\nПлан: {}\nСостояние при входе: {}\nФакты автора о финале этого пути (могут относиться к более поздним событиям): {}",
+                brief.facts, brief.plan, serde_json::to_string(&(&rt.state.backlog,&rt.state.choices,&rt.state.vars,&rt.state.unlocked,&rt.state.outfit)).ok()?, endpoint.map(String::as_str).unwrap_or("")));
+        }
+        match rt.pending() {
+            Pending::Ended(_) | Pending::Error(_) => return None,
+            Pending::Choice => {
+                if !rt.choose(decisions.next()?) {
+                    return None;
+                }
+            }
+            _ => rt.advance(),
+        }
+    }
+    None
+}
+
+impl Routes {
+    pub fn summary(&self, story: &Story) -> String {
+        let mut lines = vec![format!("Прохождений до финала: {}.", self.paths.len())];
+        for scene in &story.scenes {
+            for e in &scene.events {
+                if let EventKind::End { title } = &e.kind {
+                    if !self
+                        .paths
+                        .iter()
+                        .any(|r| r.end_scene == scene.id && r.end_event.as_ref() == Some(&e.id))
+                    {
+                        lines.push(format!("Не достигнут финал «{title}» в сцене «{}».", scene.name));
+                    }
+                }
+            }
+        }
+        lines.extend(self.notes.iter().cloned());
+        lines.extend(self.failures.iter().cloned());
+        lines.join("\n")
+    }
 }
 
 pub fn explore(story: &Story, save: Option<&SaveFile>) -> Result<Routes, String> {
@@ -71,7 +143,10 @@ pub fn explore(story: &Story, save: Option<&SaveFile>) -> Result<Routes, String>
             match rt.pending() {
                 Pending::Ended(end) => {
                     result.paths.push(Route {
-                        key: serde_json::to_string(&(&rt.state.choices, &rt.state.scene, &rt.state.event)).unwrap(),
+                        key: stable_key(&rt.state.choices, &rt.state.scene, &rt.state.event),
+                        end_event: rt.state.event.clone(),
+                        end_scene: rt.state.scene.clone(),
+                        decisions: rt.state.choices.iter().map(|c| c.option.clone()).collect(),
                         ending: end.clone(),
                         choices: rt.state.choices.iter().map(|o| o.text.clone()).collect(),
                         transcript,

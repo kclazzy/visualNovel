@@ -2,6 +2,13 @@ use std::cell::Cell;
 use vn_core::model::*;
 use vn_studio::production::*;
 
+fn fixture(kind: Media) -> Vec<u8> {
+    match kind {
+        Media::Background | Media::Portrait => include_bytes!("../../vn-store/tests/media/frame.png").to_vec(),
+        Media::Voice | Media::Ambience => include_bytes!("../../vn-store/tests/media/tone.mp3").to_vec(),
+    }
+}
+
 struct FakeCloud {
     requests: Cell<usize>,
     interrupt: Cell<bool>,
@@ -20,7 +27,7 @@ impl Cloud for FakeCloud {
         if kind == Media::Voice && self.interrupt.replace(false) {
             return Err("пауза".into());
         }
-        Ok(vec![1, 2, 3])
+        Ok(fixture(kind))
     }
 }
 #[test]
@@ -195,14 +202,14 @@ fn author_instructions_reach_the_matching_generation_stages() {
             }
             .into())
         }
-        fn asset(&self, _: Media, input: &str) -> Result<Vec<u8>, String> {
+        fn asset(&self, kind: Media, input: &str) -> Result<Vec<u8>, String> {
             self.inputs.borrow_mut().push(input.into());
-            Ok(vec![1])
+            Ok(fixture(kind))
         }
         fn speech(&self, text: &str, _: &str, instructions: &str) -> Result<Vec<u8>, String> {
             assert_eq!(text, "Жду.");
             self.inputs.borrow_mut().push(instructions.into());
-            Ok(vec![2])
+            Ok(fixture(Media::Voice))
         }
         fn ambience_enabled(&self) -> bool {
             true
@@ -226,4 +233,83 @@ fn author_instructions_reach_the_matching_generation_stages() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn renaming_a_choice_preserves_legacy_canon_and_the_selected_history() {
+    use vn_core::{draft, runtime::Runtime};
+    use vn_studio::routes;
+    let mut story = Story::new("Ключ");
+    let input = r#"{"scenes":[{"key":"a","name":"Вход","choices":[{"text":"Дом","goto":"b"},{"text":"Сад","goto":"c"}]},{"key":"b","name":"Дом","lines":[{"text":"Ключ отдан"}],"next":"d"},{"key":"c","name":"Сад","lines":[{"text":"Ключ спрятан"}],"next":"d"},{"key":"d","name":"Общий финал","lines":[{"text":"Дверь"}],"ending":"Финал"}]}"#;
+    draft::apply_draft(&mut story, &draft::parse_draft(input).unwrap());
+    let mut rt = Runtime::new(story.clone());
+    rt.choose(&rt.options()[0].id.clone());
+    rt.advance();
+    rt.advance();
+    let key = serde_json::to_string(&(&rt.state.choices, &rt.state.scene, &rt.state.event)).unwrap();
+    let mut b = Brief::default();
+    b.route_facts.insert(key, "У героя нет ключа".into());
+    let dir = tempfile::tempdir().unwrap();
+    vn_store::fsutil::write_json(&dir.path().join(BRIEF), &b).unwrap();
+    let brief = load_brief(dir.path()).unwrap();
+    let first = story
+        .scenes
+        .iter_mut()
+        .flat_map(|s| &mut s.events)
+        .find_map(|e| match &mut e.kind {
+            EventKind::Choice { options, .. } => Some(options),
+            _ => None,
+        })
+        .unwrap();
+    first[0].text = "Войти в дом".into();
+    let route = &routes::explore(&story, None).unwrap().paths[0];
+    assert!(routes::dossier(route, &brief).contains("У героя нет ключа"));
+    let target = &story.scenes.iter().find(|s| s.name == "Общий финал").unwrap().id;
+    let prefix = routes::history_at(&story, route, target, &brief).unwrap();
+    assert!(prefix.contains("Ключ отдан") && !prefix.contains("Ключ спрятан"));
+}
+
+#[test]
+fn manuscript_chapters_resume_with_one_request_per_unfinished_chapter() {
+    use vn_studio::routes;
+    struct Writer {
+        calls: Cell<u32>,
+        stop: Cell<bool>,
+    }
+    impl Cloud for Writer {
+        fn asset(&self, _: Media, _: &str) -> Result<Vec<u8>, String> {
+            unreachable!()
+        }
+        fn text(&self, _: &str, input: &str) -> Result<String, String> {
+            self.calls.set(self.calls.get() + 1);
+            let (name, end) = if input.contains("Сигнал второго раздела") {
+                if self.stop.replace(false) {
+                    return Err("Пауза".into());
+                }
+                ("Возвращение", "Дома")
+            } else {
+                ("Письмо", "NEXT_CHAPTER")
+            };
+            Ok(serde_json::json!({"scenes":[{"key":"a","name":name,"lines":[{"text":name}],"ending":end}]}).to_string())
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let author = Writer {
+        calls: Cell::new(0),
+        stop: Cell::new(true),
+    };
+    let brief = Brief {
+        source: "Первый раздел\n===\nСигнал второго раздела".into(),
+        plan: "Две главы".into(),
+        ..Default::default()
+    };
+    let story = Story::new("Письмо");
+    assert!(screenplay(tmp.path(), story.clone(), &brief, "m", &author).is_err());
+    let done = screenplay(tmp.path(), story, &brief, "m", &author).unwrap();
+    assert_eq!(author.calls.get(), 3);
+    assert_eq!(done.chapters.len(), 2);
+    let paths = routes::explore(&done, None).unwrap().paths;
+    assert_eq!(paths[0].ending, "Дома");
+    assert_eq!(paths[0].transcript.len(), 2);
+    assert_eq!(screenplay(tmp.path(), done.clone(), &brief, "m", &author).unwrap(), done);
 }

@@ -191,6 +191,7 @@ impl ProductionPanel {
             ui.heading("Производство новеллы");
             let before = p.brief.clone();
             ui.label("Рукопись или идея");
+            ui.weak("Для генерации по главам поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
             ui.add(
                 TextEdit::multiline(&mut p.brief.source)
                     .desired_rows(3)
@@ -364,23 +365,23 @@ impl ProductionPanel {
                     )
                     .clicked()
                 {
-                    let archive = (|| -> Result<PathBuf, String> {
-                        production::verify(&p.dir, &p.story)?;
+                    let archive = (|| -> Result<(PathBuf,String), String> {
+                        let report = production::verify(&p.dir, &p.story)?;
                         p.save()?;
                         let build = vn_store::export::export_web(&p.dir, &p.story)?;
                         let mut name = build.into_os_string();
                         name.push(".zip");
-                        Ok(name.into())
+                        Ok((name.into(),report))
                     })();
                     match archive {
                         Err(e) => self.status = e,
-                        Ok(path) => {
+                        Ok((path,report)) => {
                             let (tx, rx) = mpsc::channel();
                             self.deploy = Some(rx);
                             let (site, token) = (self.site.clone(), self.token.clone());
                             self.status = "Публикация…".into();
                             std::thread::spawn(move || {
-                                let _ = tx.send(production::publish_netlify(&path, &site, &token));
+                                let _ = tx.send(production::publish_netlify(&path, &site, &token).map(|url|format!("{url}\n{report}")));
                             });
                         }
                     }

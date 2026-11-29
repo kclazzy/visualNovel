@@ -76,7 +76,7 @@ impl MediaConfig {
 
 pub fn load_brief(dir: &Path) -> Result<Brief, String> {
     match fs::read(dir.join(BRIEF)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(err),
+        Ok(bytes) => { let mut brief = serde_json::from_slice(&bytes).map_err(err)?; crate::routes::migrate_facts(&mut brief); Ok(brief) },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Brief::default()),
         Err(e) => Err(err(e)),
     }
@@ -318,11 +318,13 @@ fn hash(parts: &[&str]) -> String {
 fn cache(dir: &Path, rel: &str, make: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
     let path = dir.join(rel);
     match fs::read(&path) {
-        Ok(bytes) => return Ok(bytes),
+        Ok(bytes) if !rel.starts_with("assets/") || vn_store::media::validate(rel, &bytes).is_ok() => return Ok(bytes),
+        Ok(_) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(err(e)),
     }
     let bytes = make()?;
+    if rel.starts_with("assets/") { vn_store::media::validate(rel, &bytes)?; }
     let parent = path.parent().unwrap();
     fs::create_dir_all(parent).map_err(err)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
@@ -348,41 +350,75 @@ fn text<T>(
     parse(std::str::from_utf8(&bytes).map_err(err)?)
 }
 
-pub fn plan(dir: &Path, brief: &Brief, model: &str, cloud: &impl Cloud) -> Result<String, String> {
-    let prompt = format!(
-        "Материал автора:\n{}\nЗакреплённые факты и реплики:\n{}",
-        brief.source, brief.facts
-    );
-    text(dir, model, cloud, PLAN, &guide::PLAN.prompt(brief, &prompt), |s| {
-        if s.trim().is_empty() {
-            Err("План пуст".into())
+/// Строка-разделитель оставляет автору контроль над границами запросов.
+fn chapters(source: &str) -> Result<Vec<String>, String> {
+    let mut parts = vec![String::new()];
+    for line in source.lines() {
+        if line.trim() == "===" {
+            parts.push(String::new());
         } else {
-            Ok(s.to_owned())
+            let current = parts.last_mut().unwrap();
+            current.push_str(line);
+            current.push('\n');
         }
-    })
+    }
+    if parts.len() > 1 && parts.iter().any(|p| p.trim().is_empty()) {
+        return Err("Пустая глава рядом с разделителем ===.".into());
+    }
+    Ok(parts)
+}
+
+pub fn plan(dir: &Path, brief: &Brief, model: &str, cloud: &impl Cloud) -> Result<String, String> {
+    let mut plans = Vec::new();
+    for (i, part) in chapters(&brief.source)?.iter().enumerate() {
+        let previous = plans.last().map(String::as_str).unwrap_or("");
+        let prompt = format!("Раздел {}. Материал автора:\n{part}\nПлан предыдущего раздела:\n{previous}\nЗакреплённые факты и реплики:\n{}", i+1, brief.facts);
+        let result = text(dir, model, cloud, PLAN, &guide::PLAN.prompt(brief, &prompt), |s| {
+            if s.trim().is_empty() { Err("План пуст".into()) } else { Ok(s.to_owned()) }
+        })?;
+        plans.push(result);
+    }
+    Ok(plans.join("\n\n"))
 }
 
 pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, cloud: &impl Cloud) -> Result<Story, String> {
     if story.scenes.len() != 1 || !story.scenes[0].events.is_empty() || brief.locked.contains(&story.scenes[0].id) {
         return Ok(story);
     }
-    let prompt=format!("Создай связную короткую игру по материалу автора. Все сцены достижимы. Используй язык рукописи.\n{}\nПлан:\n{}\nОбязательные факты и цитаты:\n{}",brief.source,brief.plan,brief.facts);
-    let draft = text(
-        dir,
-        model,
-        cloud,
-        draft::SYSTEM_PROMPT,
-        &guide::SCRIPT.prompt(brief, &prompt),
-        |s| {
-            let d = draft::parse_draft(s)?;
+    let parts = chapters(&brief.source)?;
+    let mut links = Vec::<SceneId>::new();
+    let mut carry = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        let continues = index + 1 < parts.len();
+        let bridge = if continues { "Хотя бы один выход в следующую главу обозначь ending со значением NEXT_CHAPTER. Другие именованные финалы завершают игру." } else { "Заверши маршруты именованными финалами." };
+        let prompt = format!("Создай игровые сцены раздела {} из {}. Все сцены достижимы. Используй язык рукописи. {bridge}\n{part}\nПлан:\n{}\nЗакреплённые факты и цитаты:\n{}\nСцены перехода из предыдущей главы (альтернативные входы):\n{carry}", index+1,parts.len(),brief.plan,brief.facts);
+        let mut d = text(dir,model,cloud,draft::SYSTEM_PROMPT,&guide::SCRIPT.prompt(brief,&prompt),|reply| {
+            let d = draft::parse_draft(reply)?;
             draft::validate_exits(&d)?;
+            if d.scenes.iter().any(|s| s.ending.as_deref()==Some("NEXT_CHAPTER")) != continues {
+                return Err("Проверьте переход NEXT_CHAPTER между главами.".into());
+            }
             let mut check = Story::new("Проверка");
-            draft::apply_draft(&mut check, &d);
-            verify(dir, &check)?;
+            draft::apply_draft(&mut check,&d);
+            verify(dir,&check)?;
             Ok(d)
-        },
-    )?;
-    draft::apply_draft(&mut story, &draft);
+        })?;
+        if parts.len() > 1 {
+            for scene in &mut d.scenes { scene.chapter = Some(format!("Глава {}",index+1)); }
+        }
+        let added = draft::apply_draft(&mut story,&d);
+        for id in links.drain(..) {
+            let exit = story.scene_mut(&id).unwrap().events.last_mut().unwrap();
+            exit.kind = EventKind::Goto { scene: added[0].clone() };
+        }
+        carry.clear();
+        for (sc,id) in d.scenes.iter().zip(added) {
+            if sc.ending.as_deref()==Some("NEXT_CHAPTER") {
+                links.push(id);
+                carry.push_str(&format!("{}: {}\n",sc.name,sc.lines.iter().map(|l|l.text.as_str()).collect::<Vec<_>>().join(" / ")));
+            }
+        }
+    }
     Ok(story)
 }
 
@@ -640,7 +676,7 @@ pub fn produce(
     Ok(story)
 }
 
-pub fn verify(dir: &Path, story: &Story) -> Result<(), String> {
+pub fn verify(dir: &Path, story: &Story) -> Result<String, String> {
     let issues = validate(story, &project::list_assets(dir));
     let errors: Vec<_> = issues
         .iter()
@@ -650,6 +686,7 @@ pub fn verify(dir: &Path, story: &Story) -> Result<(), String> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
+    for asset in story.assets_used() { vn_store::media::read(dir, &asset)?; }
     let start = story.meta.start_scene.as_ref().ok_or("Нет начальной сцены")?;
     if vn_core::analysis::reachable(story, start).len() != story.scenes.len() {
         return Err("Есть недостижимые сцены. Проверьте граф.".into());
@@ -664,7 +701,7 @@ pub fn verify(dir: &Path, story: &Story) -> Result<(), String> {
             coverage.notes.join(" ")
         ));
     }
-    Ok(())
+    Ok(coverage.summary(story))
 }
 
 /// Передаём автору исходники, включая неиспользованные материалы и рукопись.
@@ -952,7 +989,7 @@ pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
             "{} — {}",
             sc.name,
             if missing.is_empty() {
-                "материалы готовы".into()
+                "файлы на месте".into()
             } else {
                 missing.join(", ")
             }

@@ -346,7 +346,9 @@ impl Studio {
             Build::Web => vn_store::export::export_web(&p.dir, &p.story).map(|path| Built { message: "Веб-игра готова. Сохраните ZIP для загрузки на itch.io или распакуйте его на веб-хостинге. Игроки смогут открыть игру по ссылке с телефона или компьютера.".into(), path, web: true }),
         };
         match result {
-            Ok(b) => {
+            Ok(mut b) => {
+                let report = crate::routes::explore(&p.story, None).map(|r|r.summary(&p.story)).unwrap_or_else(|e| e);
+                b.message.push_str(&format!("\n\n{report}"));
                 p.lan = None;
                 p.built = Some(b);
             }

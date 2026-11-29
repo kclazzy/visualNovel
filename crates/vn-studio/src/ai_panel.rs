@@ -31,12 +31,14 @@ pub struct AiPanel {
     models_job: Option<Receiver<Result<Vec<String>, String>>>,
     show_key: bool,
     source_story: Option<(vn_core::model::Story, crate::production::Brief)>,
+    histories: Option<(vn_core::model::Story, crate::production::Brief, SceneId, Vec<(String,String)>)>,
+    history: Option<usize>,
     branch_label: String,
 }
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, show_key: false, source_story: None, branch_label: String::new() }
+        Self { mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, show_key: false, source_story: None, histories: None, history: None, branch_label: String::new() }
     }
 }
 
@@ -262,6 +264,28 @@ impl AiPanel {
                     ui.weak("Игрок получит дополнительный выбор. Исходный маршрут останется доступен.");
                 }
                 ui.label(format!("Сцена: {}", p.current_scene().map(|s| s.name.as_str()).unwrap_or("не выбрана")));
+                if let Some(scene) = p.current_scene() {
+                    if self.histories.as_ref().is_some_and(|(story,brief,id,_)| story != &p.story || brief != &p.brief || id != &scene.id) {
+                        self.histories = None;
+                        self.history = None;
+                    }
+                    if ui.button("Найти прохождения до этой сцены").clicked() {
+                        match crate::routes::explore(&p.story,None) {
+                            Ok(result) => {
+                                let histories: Vec<_> = result.paths.iter().filter_map(|r| Some((r.label(),crate::routes::history_at(&p.story,r,&scene.id,&p.brief)?))).collect();
+                                self.history = (!histories.is_empty()).then_some(0);
+                                self.message = Some(Ok(result.summary(&p.story)));
+                                self.histories = Some((p.story.clone(),p.brief.clone(),scene.id.clone(),histories));
+                            }
+                            Err(e) => self.message = Some(Err(e)),
+                        }
+                    }
+                    if let Some((_,_,_,choices)) = &self.histories {
+                        for (i,(label,_)) in choices.iter().enumerate() {
+                            ui.radio_value(&mut self.history,Some(i),label);
+                        }
+                    }
+                }
                 ui.add(egui::TextEdit::multiline(&mut self.wish).desired_rows(3).desired_width(f32::INFINITY).hint_text("Что должно произойти дальше (необязательно)"));
             }
         }
@@ -281,7 +305,7 @@ impl AiPanel {
                     (Mode::Continue, Some(sc)) => draft::continue_prompt(&p.story, sc, &self.wish, &self.language),
                     _ => draft::story_prompt(&self.idea, self.scenes, &self.language),
                 };
-                let context = scene.as_ref().filter(|_| self.mode != Mode::NewStory).map(|sc| crate::production::route_context(&p.story,sc,&p.brief)).unwrap_or_else(|| p.brief.facts.clone());
+                let context = scene.as_ref().filter(|_| self.mode != Mode::NewStory).map(|sc| self.history.and_then(|i|self.histories.as_ref()?.3.get(i)).map(|(_,text)|text.clone()).unwrap_or_else(||crate::production::route_context(&p.story,sc,&p.brief))).unwrap_or_else(|| p.brief.facts.clone());
                 let guide=match self.mode {Mode::NewStory=>crate::instructions::SCRIPT,Mode::Branch=>crate::instructions::BRANCH,Mode::Continue=>crate::instructions::DIALOG};
                 let user=guide.prompt(&p.brief,&format!("{user}\n{context}"));
                 let (tx, rx) = channel();
