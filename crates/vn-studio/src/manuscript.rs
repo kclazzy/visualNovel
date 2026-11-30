@@ -1,22 +1,30 @@
 //! Локальный импорт материала автора. Файл превращается в редактируемый текст.
+use crate::references::{self, Images};
 use roxmltree::Node;
+use std::collections::BTreeMap;
 use std::{fs::File, io::Read, path::Path};
 const MAX_TEXT: u64 = 8 * 1024 * 1024;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 
 fn word(node: Node<'_, '_>, tag: &str) -> bool {
-    node.is_element()
-        && node.tag_name().name() == tag
-        && matches!(node.tag_name().namespace(), Some(W | STRICT))
+    node.is_element() && node.tag_name().name() == tag && matches!(node.tag_name().namespace(), Some(W | STRICT))
 }
 fn attr<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
     node.attribute((node.tag_name().namespace()?, key))
 }
-fn paragraph(node: Node<'_, '_>) -> String {
+fn paragraph(node: Node<'_, '_>, references: &BTreeMap<String, String>) -> String {
     let mut text = String::new();
     for child in node.descendants().filter(Node::is_element) {
-        if word(child, "t") {
+        if child.tag_name().name() == "blip" {
+            if let Some(marker) = child
+                .attributes()
+                .find(|a| a.name() == "embed")
+                .and_then(|a| references.get(a.value()))
+            {
+                text.push_str(marker);
+            }
+        } else if word(child, "t") {
             text.push_str(child.text().unwrap_or_default());
         } else if word(child, "tab") {
             text.push('\t');
@@ -44,12 +52,11 @@ fn paragraph(node: Node<'_, '_>) -> String {
     }
 }
 
-fn docx(file: File) -> Result<String, String> {
+fn docx(file: File, images: &mut Images) -> Result<String, String> {
     if file.metadata().map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
         return Err("Файл DOCX превышает 64 МиБ. Сохраните копию без крупных иллюстраций.".into());
     }
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|_| "Не удалось открыть документ Word (.docx).")?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| "Не удалось открыть документ Word (.docx).")?;
     let entry = archive
         .by_name("word/document.xml")
         .map_err(|_| "В DOCX отсутствует основной текст.")?;
@@ -67,20 +74,49 @@ fn docx(file: File) -> Result<String, String> {
         .children()
         .find(|n| word(*n, "body"))
         .ok_or("В DOCX отсутствует основной текст.")?;
+    let mut references = BTreeMap::new();
+    let embedded: std::collections::BTreeSet<_> = body
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "blip")
+        .filter_map(|n| n.attributes().find(|a| a.name() == "embed").map(|a| a.value()))
+        .collect();
+    if !embedded.is_empty() {
+        let rels = read_text(
+            archive
+                .by_name("word/_rels/document.xml.rels")
+                .map_err(|_| "В DOCX отсутствуют связи иллюстраций.")?,
+        )?;
+        let rels = roxmltree::Document::parse(&rels).map_err(|e| e.to_string())?;
+        for rel in rels.root_element().children().filter(Node::is_element) {
+            let key = rel.attribute("Id").unwrap_or("");
+            if !embedded.contains(key) || rel.attribute("TargetMode") == Some("External") {
+                continue;
+            }
+            let path = rel.attribute("Target").unwrap_or("");
+            let member = if path.starts_with("/word/") {
+                path.trim_start_matches('/').to_owned()
+            } else {
+                format!("word/{path}")
+            };
+            let file = archive
+                .by_name(&member)
+                .map_err(|_| format!("В DOCX отсутствует изображение {member}"))?;
+            let marker = references::load(file, images).map_err(|e| format!("Иллюстрация {member}: {e}"))?;
+            references.insert(key.to_string(), marker);
+        }
+    }
     let mut lines = Vec::new();
     for node in body.descendants().filter(Node::is_element) {
         if word(node, "p") && !node.ancestors().any(|p| word(p, "tc")) {
-            lines.push(paragraph(node));
+            lines.push(paragraph(node, &references));
         } else if word(node, "tr") {
             let cells: Vec<_> = node
                 .children()
                 .filter(|n| word(*n, "tc"))
                 .map(|cell| {
                     cell.descendants()
-                        .filter(|n| {
-                            word(*n, "p") && n.ancestors().find(|p| word(*p, "tc")) == Some(cell)
-                        })
-                        .map(paragraph)
+                        .filter(|n| word(*n, "p") && n.ancestors().find(|p| word(*p, "tc")) == Some(cell))
+                        .map(|p| paragraph(p, &references))
                         .collect::<Vec<_>>()
                         .join(" ")
                 })
@@ -93,10 +129,7 @@ fn docx(file: File) -> Result<String, String> {
 
 fn read_text(reader: impl Read) -> Result<String, String> {
     let mut bytes = Vec::new();
-    reader
-        .take(MAX_TEXT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    reader.take(MAX_TEXT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_TEXT {
         return Err("Текст превышает 8 МиБ. Разделите документ на части.".into());
     }
@@ -104,6 +137,7 @@ fn read_text(reader: impl Read) -> Result<String, String> {
 }
 
 pub struct Material {
+    images: Images,
     name: String,
     sections: Vec<Section>,
 }
@@ -117,13 +151,11 @@ struct Section {
 impl Material {
     pub fn read(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mut images = Images::new();
         let text = match ext.as_str() {
-            "docx" => docx(file)?,
+            "docx" => docx(file, &mut images)?,
+            "png" | "jpg" | "jpeg" | "webp" => references::load(file, &mut images)?,
             "txt" | "md" => read_text(file)?,
             _ => return Err("Поддерживаются DOCX, TXT и Markdown (.md).".into()),
         };
@@ -159,9 +191,7 @@ impl Material {
                 if n >= 3 {
                     match fence {
                         None => fence = Some((c, n)),
-                        Some((a, b)) if a == c && n >= b && trimmed[n..].trim().is_empty() => {
-                            fence = None
-                        }
+                        Some((a, b)) if a == c && n >= b && trimmed[n..].trim().is_empty() => fence = None,
                         _ => (),
                     }
                 }
@@ -171,20 +201,13 @@ impl Material {
         }
         sections.push(current);
         Ok(Self {
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into(),
+            images,
+            name: path.file_name().unwrap_or_default().to_string_lossy().into(),
             sections,
         })
     }
     pub fn selected(&self) -> String {
-        self.sections
-            .iter()
-            .filter(|s| s.selected)
-            .map(|s| s.text.as_str())
-            .collect()
+        self.sections.iter().filter(|s| s.selected).map(|s| s.text.as_str()).collect()
     }
 }
 
@@ -194,10 +217,10 @@ pub struct Importer {
     error: Option<String>,
 }
 impl Importer {
-    pub fn ui(&mut self, ui: &mut egui::Ui, target: &mut String) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, target: &mut String, dir: &Path) {
         if ui.button("Импортировать файл…").clicked() {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Рукописи", &["docx", "txt", "md"])
+                .add_filter("Рукописи", &["docx", "txt", "md", "png", "jpg", "jpeg", "webp"])
                 .pick_file()
             {
                 match Material::read(&path) {
@@ -218,8 +241,7 @@ impl Importer {
         let Some(doc) = &mut self.pending else { return };
         ui.label(format!("{} · разделов: {}", doc.name, doc.sections.len()));
         ui.horizontal(|ui| {
-            for (name, value) in [("Выбрать все", true), ("Снять выбор", false)]
-            {
+            for (name, value) in [("Выбрать все", true), ("Снять выбор", false)] {
                 if ui.button(name).clicked() {
                     for section in &mut doc.sections {
                         section.selected = value;
@@ -227,63 +249,60 @@ impl Importer {
                 }
             }
         });
-        egui::ScrollArea::vertical()
-            .id_salt("sections")
-            .max_height(128.0)
-            .show_rows(
-                ui,
-                ui.spacing().interact_size.y,
-                doc.sections.len(),
-                |ui, rows| {
-                    for i in rows {
-                        let section = &mut doc.sections[i];
-                        let changed = ui
-                            .horizontal(|ui| {
-                                ui.add_space(section.level.saturating_sub(1) as f32 * 12.0);
-                                ui.checkbox(&mut section.selected, &section.title)
-                                    .on_hover_ui(|ui| {
-                                        ui.label(
-                                            section.text.chars().take(350).collect::<String>(),
-                                        );
-                                    })
-                                    .changed()
-                            })
-                            .inner;
-                        if changed && section.level > 0 {
-                            let (level, selected) = (section.level, section.selected);
-                            for child in doc.sections[i + 1..]
-                                .iter_mut()
-                                .take_while(|s| s.level > level)
-                            {
-                                child.selected = selected;
-                            }
+        egui::ScrollArea::vertical().id_salt("sections").max_height(128.0).show_rows(
+            ui,
+            ui.spacing().interact_size.y,
+            doc.sections.len(),
+            |ui, rows| {
+                for i in rows {
+                    let section = &mut doc.sections[i];
+                    let changed = ui
+                        .horizontal(|ui| {
+                            ui.add_space(section.level.saturating_sub(1) as f32 * 12.0);
+                            ui.checkbox(&mut section.selected, &section.title)
+                                .on_hover_ui(|ui| {
+                                    ui.label(section.text.chars().take(350).collect::<String>());
+                                })
+                                .changed()
+                        })
+                        .inner;
+                    if changed && section.level > 0 {
+                        let (level, selected) = (section.level, section.selected);
+                        for child in doc.sections[i + 1..].iter_mut().take_while(|s| s.level > level) {
+                            child.selected = selected;
                         }
                     }
-                },
-            );
+                }
+            },
+        );
         let mut close = false;
+        let mut insert = None;
         ui.horizontal_wrapped(|ui| {
             let enabled = doc.sections.iter().any(|s| s.selected);
-            if ui
-                .add_enabled(enabled, egui::Button::new("Добавить в поле"))
-                .clicked()
-            {
-                if !target.is_empty() {
-                    target.push_str("\n\n");
-                }
-                target.push_str(&doc.selected());
-                close = true;
+            if ui.add_enabled(enabled, egui::Button::new("Добавить в поле")).clicked() {
+                insert = Some(false);
             }
-            if !target.is_empty()
-                && ui
-                    .add_enabled(enabled, egui::Button::new("Заменить текст поля"))
-                    .clicked()
+            if !target.is_empty() && ui.add_enabled(enabled, egui::Button::new("Заменить текст поля")).clicked()
             {
-                *target = doc.selected();
-                close = true;
+                insert = Some(true);
             }
             close |= ui.button("Отмена").clicked();
         });
+        if let Some(replace) = insert {
+            let selected = doc.selected();
+            match references::save(dir, &selected, &doc.images) {
+                Ok(()) => {
+                    if replace {
+                        target.clear();
+                    } else if !target.is_empty() {
+                        target.push_str("\n\n");
+                    }
+                    target.push_str(&selected);
+                    close = true;
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
         if close {
             self.pending = None;
         }
@@ -300,11 +319,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("story.DOCX");
         let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
-        zip.start_file(
-            "word/document.xml",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
         write!(zip,r#"<w:document xmlns:w="{W}"><w:body>
           <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Замысел</w:t></w:r></w:p>
           <w:p><w:r><w:t>Первая </w:t></w:r><w:r><w:t>реплика &amp; ответ</w:t></w:r></w:p>
@@ -326,11 +342,7 @@ mod tests {
     fn markdown_headings_in_code_are_preserved_as_content() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("notes.md");
-        std::fs::write(
-            &path,
-            "\u{feff}# Один\r\n```\r\n# пример\r\n```\r\n## Два\r\nА",
-        )
-        .unwrap();
+        std::fs::write(&path, "\u{feff}# Один\r\n```\r\n# пример\r\n```\r\n## Два\r\nА").unwrap();
         let doc = Material::read(&path).unwrap();
         assert_eq!(doc.sections.len(), 2);
         assert!(doc.selected().contains("# пример\n```\n## Два"));
@@ -353,7 +365,7 @@ mod tests {
             .with_size(egui::vec2(700., 500.))
             .with_accessibility_check(false)
             .build_ui_state(
-                |ui, (picker, text): &mut (Importer, String)| picker.ui(ui, text),
+                |ui, (picker, text): &mut (Importer, String)| picker.ui(ui, text, tmp.path()),
                 state,
             );
         h.run();
@@ -369,20 +381,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("complex.docx");
         let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
-        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
-        write!(zip, r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Глава</w:t></w:r></w:p>{}</w:body></w:document>"#, "<x/>".repeat(500_000)).unwrap();
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Глава</w:t></w:r></w:p>{}</w:body></w:document>"#,
+            "<x/>".repeat(500_000)
+        )
+        .unwrap();
         zip.finish().unwrap();
         assert!(Material::read(&path).is_err());
     }
 
     #[test]
+    fn embedded_word_image_is_preserved_with_its_paragraph() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("illustrated.docx");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("word/document.xml", options).unwrap();
+        write!(zip,r#"<w:document xmlns:w="{W}" xmlns:a="urn:drawing" xmlns:r="urn:relations"><w:body><w:p><w:r><w:t>Пальто героя</w:t><w:drawing><a:blip r:embed="rId3"/></w:drawing></w:r></w:p></w:body></w:document>"#).unwrap();
+        zip.start_file("word/_rels/document.xml.rels", options).unwrap();
+        zip.write_all(br#"<Relationships><Relationship Id="rId3" Target="media/portrait.png"/></Relationships>"#)
+            .unwrap();
+        zip.start_file("word/media/portrait.png", options).unwrap();
+        zip.write_all(include_bytes!("../../vn-store/tests/media/frame.png")).unwrap();
+        zip.finish().unwrap();
+        let material = Material::read(&path).unwrap();
+        assert!(material.selected().starts_with("Пальто героя[[vn-image:"));
+        references::save(tmp.path(), &material.selected(), &material.images).unwrap();
+        assert_eq!(std::fs::read_dir(tmp.path().join(references::FOLDER)).unwrap().count(), 1);
+    }
+
+    #[test]
     fn invalid_documents_are_rejected() {
         let tmp = tempfile::tempdir().unwrap();
-        for (name, bytes) in [
-            ("bad.docx", &b"broken"[..]),
-            ("empty.txt", b"  "),
-            ("wrong.txt", &[255][..]),
-        ] {
+        for (name, bytes) in [("bad.docx", &b"broken"[..]), ("empty.txt", b"  "), ("wrong.txt", &[255][..])] {
             let path = tmp.path().join(name);
             std::fs::write(&path, bytes).unwrap();
             assert!(Material::read(&path).is_err());

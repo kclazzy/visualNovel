@@ -176,3 +176,19 @@ fn additional_providers_support_catalog_chat_and_roles() {
         assert!(seen.lock().unwrap().iter().all(|(_, h, _)| h.to_lowercase().contains("authorization: bearer test-key")));
     }
 }
+
+#[test]
+fn illustration_reaches_vision_model_as_pixels_and_caption_is_reused() {
+    let (base,seen)=serve(vec![("/v1/chat/completions",200,br#"{"choices":[{"message":{"content":"Blue coat"}}]}"#.to_vec())]);
+    let dir=tempfile::tempdir().unwrap();
+    let mut images=vn_studio::references::Images::new();
+    let marker=vn_studio::references::load(&include_bytes!("../../vn-store/tests/media/frame.png")[..],&mut images).unwrap();
+    vn_studio::references::save(dir.path(),&marker,&images).unwrap();
+    let settings=local_ai(&base,2,"test");
+    let result=vn_studio::references::expand(dir.path(),&marker,&settings).unwrap();
+    assert!(result.contains("Blue coat"));
+    assert_eq!(result,vn_studio::references::expand(dir.path(),&marker,&settings).unwrap());
+    let requests=seen.lock().unwrap();
+    assert_eq!(requests.len(),1);
+    assert!(requests[0].2.contains("data:image/jpeg;base64,"));
+}
