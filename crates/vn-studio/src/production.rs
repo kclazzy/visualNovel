@@ -15,7 +15,7 @@ use vn_store::project;
 
 pub const BRIEF: &str = "production/brief.json";
 const PLAN: &str = "Составь редактируемый поэпизодный план визуальной новеллы. Укажи персонажей, цель каждой сцены, входящие маршруты, факты на каждом маршруте, выборы и финалы. Сохрани закреплённые автором факты и цитаты дословно.";
-pub const DIRECTOR: &str = r#"Ты режиссёр визуальной новеллы. Для данной сцены верни только JSON {"background":"описание места без людей и надписей","pause":0.4,"expression":"выражение лица из списка имеющихся"}. Выбери фон и паузу в секундах по смыслу."#;
+pub const DIRECTOR: &str = r#"Ты режиссёр визуальной новеллы. Для данной сцены верни только JSON {"background":"описание места без людей и надписей","pause":0.4,"expression":"выражение лица из списка имеющихся"}. Добавь поле mood (night или calm) для музыки сцены и поле dialog (top, center или bottom) для положения панели реплик. Подбери читаемый text_color (массив RGB от 0 до 255) и text_scale (0.8–1.4) по требованиям к интерфейсу. Выбери фон и паузу в секундах по смыслу."#;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -370,22 +370,58 @@ fn chapters(source: &str) -> Result<Vec<String>, String> {
 
 pub fn plan(dir: &Path, brief: &Brief, model: &str, cloud: &impl Cloud) -> Result<String, String> {
     let mut plans = Vec::new();
-    for (i, part) in chapters(&brief.source)?.iter().enumerate() {
+    let mut units=Vec::new();
+    for part in chapters(&brief.source)? {
+        let mut unit=String::new();
+        for line in part.lines() {
+            if line.starts_with("# ") && !unit.trim().is_empty(){units.push(std::mem::take(&mut unit));}
+            unit.push_str(line);unit.push('\n');
+        }
+        if !unit.trim().is_empty(){units.push(unit);}
+    }
+    for (i, part) in units.iter().enumerate() {
         let previous = plans.last().map(String::as_str).unwrap_or("");
-        let prompt = format!("Раздел {}. Материал автора:\n{part}\nПлан предыдущего раздела:\n{previous}\nЗакреплённые факты и реплики:\n{}", i+1, brief.facts);
+        let checklist=PLAN_AREAS.iter().map(|(name,hint)|format!("{name}: {hint}")).collect::<Vec<_>>().join("\n");
+        let prompt = format!("Для каждого пункта и подраздела материала укажи, в какой сцене и каким игровым действием или ресурсом он реализуется. Сохрани исходные заголовки. Свяжи характеристики персонажей, локации, правила мира и выборы с проверяемым результатом. Заверши план отдельными заполненными строками:\n{checklist}\nРаздел {}. Материал автора:\n{part}\nПлан предыдущего раздела:\n{previous}\nЗакреплённые факты и реплики:\n{}", i+1, brief.facts);
         let result = text(dir, model, cloud, PLAN, &guide::PLAN.prompt(brief, &prompt), |s| {
             if s.trim().is_empty() { Err("План пуст".into()) } else { Ok(s.to_owned()) }
         })?;
-        plans.push(result);
+        let title=part.lines().next().unwrap_or("").trim();
+        plans.push(if title.starts_with("# ") {format!("{title}\n{result}")}else{result});
     }
     Ok(plans.join("\n\n"))
+}
+
+/// Разделы с героями и правилами мира служат общим материалом, игровые главы пишутся отдельно.
+fn screenplay_parts(source:&str)->Result<Vec<String>,String>{
+    let explicit=chapters(source)?;
+    if explicit.len()>1 {return Ok(explicit);}
+    let mut parts=Vec::<String>::new();
+    let mut shared=String::new();
+    let mut chapter_level=None;
+    for line in source.lines(){
+        let line_start=line.trim_start();
+        let heading=line_start.trim_start_matches('#');
+        let level=line_start.len()-heading.len();
+        if (1..=6).contains(&level) && heading.starts_with(' '){
+            let title=heading.trim().to_lowercase();
+            if title.starts_with("глава ") || title.starts_with("chapter "){
+                chapter_level=Some(level);parts.push(String::new());
+            } else if chapter_level.is_some_and(|l|level<=l){chapter_level=None;}
+        }
+        let out=if chapter_level.is_some(){parts.last_mut().unwrap()}else{&mut shared};
+        out.push_str(line);out.push('\n');
+    }
+    if parts.is_empty(){return Ok(explicit);}
+    for p in &mut parts{p.push_str("\nОбщие требования рукописи:\n");p.push_str(&shared);}
+    Ok(parts)
 }
 
 pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, cloud: &impl Cloud) -> Result<Story, String> {
     if story.scenes.len() != 1 || !story.scenes[0].events.is_empty() || brief.locked.contains(&story.scenes[0].id) {
         return Ok(story);
     }
-    let parts = chapters(&brief.source)?;
+    let parts = screenplay_parts(&brief.source)?;
     let mut links = Vec::<SceneId>::new();
     let mut carry = String::new();
     for (index, part) in parts.iter().enumerate() {
@@ -457,6 +493,10 @@ fn resource(
 
 #[derive(Deserialize)]
 struct Direction {
+    #[serde(default)] text_color: Option<[u8;3]>,
+    #[serde(default)] text_scale: Option<f32>,
+    #[serde(default)] mood: String,
+    #[serde(default)] dialog: Option<DialogPos>,
     background: String,
     pause: f32,
     expression: String,
@@ -485,7 +525,7 @@ fn direct(
         .iter()
         .map(|c| (&c.name, c.expressions.iter().map(|e| &e.name).collect::<Vec<_>>()))
         .collect();
-    let request = json!({"new_expressions":if brief.media.variants{"Можно предложить новое выражение, подходящее к эмоциональному перелому."}else{"Выбери существующее выражение."},"scene":sc.name,"lines":lines,"cast":cast,"style":brief.style,"facts":brief.facts}).to_string();
+    let request = json!({"new_expressions":if brief.media.variants{"Можно предложить новое выражение, подходящее к эмоциональному перелому."}else{"Выбери существующее выражение."},"scene":sc.name,"lines":lines,"cast":cast,"style":brief.style,"facts":brief.facts,"production_plan":brief.plan}).to_string();
     text(dir, model, cloud, DIRECTOR, &guide::STAGE.prompt(brief, &request), |s| {
         let shot: Direction =
             serde_json::from_str(s.trim().trim_start_matches("```json").trim_end_matches("```").trim()).map_err(err)?;
@@ -532,12 +572,21 @@ pub fn produce(
             events.push(Event::new(EventKind::Background { image: bg, fade: 0.3 }));
             Some(shot)
         };
-        if cloud.ambience_enabled()
-            && !sc
-                .events
-                .iter()
-                .any(|e| matches!(e.kind, EventKind::Sound { .. } | EventKind::PlayMusic { .. }))
-        {
+        if !sc.events.iter().any(|e|matches!(e.kind,EventKind::DialogBox{..})) {
+            events.push(Event::new(EventKind::DialogBox{pos:shot.as_ref().and_then(|s|s.dialog).unwrap_or_default()}));
+        }
+        if !sc.events.iter().any(|e| matches!(e.kind,EventKind::PlayMusic{..}|EventKind::StopMusic{..})) {
+            let night=shot.as_ref().is_some_and(|s|s.mood=="night");
+            let file = if night {"assets/music/studio-night.wav"} else {"assets/music/studio-calm.wav"};
+            cache(dir,file,||Ok(vn_store::soundtrack::wav(if night { &[220.,261.63,196.,246.94] } else { &[261.63,329.63,392.,329.63] },1.2,0.24)))?;
+            events.push(Event::new(EventKind::PlayMusic{track:file.into(),volume:0.25,fade:1.0,looped:true}));
+        }
+        if !sc.events.iter().any(|e|matches!(e.kind,EventKind::Sound{..})) {
+            if !cloud.ambience_enabled() {
+                let file="assets/sounds/studio-transition.wav";
+                cache(dir,file,||Ok(vn_store::soundtrack::wav(&[440.,659.25],0.14,0.24)))?;
+                events.push(Event::new(EventKind::Sound{file:file.into(),volume:0.25}));
+            } else {
             progress(format!("Атмосфера — {}", sc.name));
             let setting = shot.as_ref().map_or(sc.description.as_str(), |s| s.background.as_str());
             let sound = resource(
@@ -554,6 +603,7 @@ pub fn produce(
                 volume: 0.35,
             }));
         }
+        }
         // Ручная постановка показа/скрытия героя определяет его присутствие целиком.
         let mut shown: BTreeSet<_> = sc
             .events
@@ -566,6 +616,21 @@ pub fn produce(
             })
             .collect();
         for mut event in sc.events.drain(..) {
+            if let EventKind::Say{look,..}=&mut event.kind {
+                if let Some(direction)=&shot {
+                    if look.color.is_none(){look.color=direction.text_color;}
+                    if look.size.is_none(){look.size=direction.text_scale.filter(|s|(0.8..=1.4).contains(s));}
+                }
+            }
+            if let EventKind::Say{speaker:None,text,sound,..}=&mut event.kind {
+                let instructions=guide::SPEECH.task(&brief);
+                let voice=brief.media.voice("Рассказчик");
+                let target=resource_path(Media::Voice,text,&brief.media,voice,&instructions);
+                if sound.is_none() || sound.as_ref().is_some_and(|p|p.starts_with("assets/sounds/ai-") && (*p!=target || !dir.join(p).is_file())) {
+                    *sound=Some(resource(dir,Media::Voice,text,cloud,&brief.media,voice,&instructions)?);
+                }
+            }
+
             if let EventKind::Say {
                 speaker: Some(id),
                 text,
@@ -672,6 +737,13 @@ pub fn produce(
         }
         sc.events = events;
     }
+    for ch in &mut story.characters {
+        if ch.expressions.is_empty() && story.scenes.iter().any(|s| !brief.locked.contains(&s.id)) {
+            let prompt=guide::PORTRAIT.prompt(&brief,&format!("{}. {}. {}",brief.style,ch.name,ch.description));
+            let image=resource(dir,Media::Portrait,&prompt,cloud,&brief.media,"","")?;
+            ch.expressions.push(Expression{name:"Основной".into(),image});
+        }
+    }
     verify(dir, &story)?;
     Ok(story)
 }
@@ -735,7 +807,7 @@ pub fn archive_project(dir: &Path, dest: &Path) -> Result<(), String> {
     }
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
     let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
-    for rel in ["project.json", "story", "assets", BRIEF] {
+    for rel in ["project.json", "story", "assets", BRIEF,crate::references::FOLDER] {
         if dir.join(rel).exists() {
             append(&mut zip, dir, Path::new(rel))?
         }
@@ -840,6 +912,18 @@ mod tests {
         net::TcpListener,
         thread,
     };
+    #[test]
+    fn word_chapters_share_character_notes_without_leaking_other_chapters() {
+        let source="# Герои\nАня, врач\n# Сюжет\n## Глава 1. Утро\nПисьмо\n## Глава 2. Ночь\nРазгадка\n# Правила\nДва выбора";
+        let parts=screenplay_parts(source).unwrap();
+        assert_eq!(parts.len(),2);
+        assert!(parts[0].contains("Письмо") && !parts[0].contains("Разгадка"));
+        assert!(parts.iter().all(|p|p.contains("Аня, врач") && p.contains("Два выбора")));
+        let b=Brief{source:source.into(),plan:"Персонажи: Аня\nФоны: дом".into(),..Default::default()};
+        let hints=plan_hints(&b).join("\n");
+        assert!(hints.contains("Музыка") && hints.contains("Глава 2") && !hints.contains("План · Фоны"));
+    }
+
     /// Ответы внешних сервисов на локальном HTTP-сервере, включая бинарную речь и ZIP.
     #[test]
     fn sends_media_requests_and_publishes_the_selected_archive() {
@@ -946,6 +1030,27 @@ mod tests {
     }
 }
 
+pub const PLAN_AREAS: &[(&str,&str)] = &[
+    ("Персонажи","опишите внешность, эмоции и спрайты"),
+    ("Фоны","укажите места и время действия"),
+    ("Музыка","укажите настроение и смену музыкальных тем"),
+    ("Звуки","опишите окружение и эффекты"),
+    ("Озвучка","назначьте голоса участникам диалогов"),
+    ("Интерфейс","опишите панель реплик и выборы игрока"),
+];
+
+pub fn plan_hints(brief:&Brief)->Vec<String>{
+    let plan=brief.plan.to_lowercase();
+    let mut hints:Vec<String>=PLAN_AREAS.iter().filter(|(label,_)|!plan.lines().any(|l|{
+        let l=l.trim().trim_start_matches(['#','-','*',' ']);
+        l.strip_prefix(&label.to_lowercase()).is_some_and(|s|s.trim_start().starts_with(':') && !s.trim_start_matches([' ',':','*']).is_empty())
+    })).map(|(label,hint)|format!("План · {label}: {hint}.")).collect();
+    for heading in brief.source.lines().filter(|l|l.starts_with('#') && l.trim_start_matches('#').starts_with(' ')).map(|s|s.trim_start_matches('#').trim()){
+        if !plan.contains(&heading.to_lowercase()) {hints.push(format!("Раздел Word «{heading}» ещё не отмечен в плане."));}
+    }
+    hints
+}
+
 pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
     let mut lines = Vec::new();
     for sc in &story.scenes {
@@ -953,7 +1058,7 @@ pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
             .events
             .iter()
             .any(|e| matches!(&e.kind,EventKind::Background{image,..} if files.contains(image)));
-        let mut voice = 0;
+        let mut voice = sc.events.iter().filter(|e|matches!(&e.kind,EventKind::Say{speaker:None,sound,..} if !sound.as_ref().is_some_and(|p|files.contains(p)))).count();
         let mut portraits = BTreeSet::new();
         for ev in &sc.events {
             if let EventKind::Say {
@@ -976,6 +1081,9 @@ pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
         if sc.events.is_empty() {
             missing.push("сценарий".into());
         }
+        if !sc.events.iter().any(|e|matches!(&e.kind,EventKind::PlayMusic{track,..} if files.contains(track))) {missing.push("музыка".into());}
+        if !sc.events.iter().any(|e|matches!(&e.kind,EventKind::Sound{file,..} if files.contains(file))) {missing.push("эффекты".into());}
+        if !sc.events.iter().any(|e|matches!(&e.kind,EventKind::DialogBox{..})) {missing.push("панель реплик по умолчанию".into());}
         if !background {
             missing.push("фон".into());
         }

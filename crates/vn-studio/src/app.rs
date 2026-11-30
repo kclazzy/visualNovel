@@ -78,6 +78,7 @@ pub struct Project {
     pub linking: Option<SceneId>,
     pub search: String,
     pub character: Option<CharId>,
+    pub character_clipboard: Option<(Character, Option<String>)>,
     pub confirm: Option<Confirm>,
     pub audio: vn_view::audio::Audio,
     pub try_on: BTreeMap<SlotId, ItemId>,
@@ -121,6 +122,7 @@ impl Project {
             linking: None,
             search: String::new(),
             character: None,
+            character_clipboard: None,
             confirm,
             audio: Default::default(),
             try_on: story_try_on,
@@ -706,6 +708,9 @@ impl Studio {
                     if ui.button("Из рукописи в готовую игру…").clicked() { p.tab = Tab::Production; }
                     if self.ai.ui(ui, &mut self.cfg.ai, p) {
                         self.cfg.save(&self.cfg_path);
+                    }
+                    if std::mem::take(&mut self.ai.request_game) {
+                        self.production.from_idea(p,&self.cfg.ai,&self.ai.idea);
                     }
                 }
             }

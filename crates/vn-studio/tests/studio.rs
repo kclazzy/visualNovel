@@ -376,3 +376,41 @@ fn a_long_idea_keeps_the_generate_button_inside_the_window() {
     assert!(button.max.y < 860.0, "Кнопка за границей окна: {button:?}");
     assert_eq!(h.state().ai.idea.lines().count(),1500);
 }
+
+#[test]
+fn new_story_generation_keeps_the_imported_brief_for_complete_production() {
+    let tmp=tempfile::tempdir().unwrap();
+    let mut h=with_project(tmp.path(),NewKind::Ai);
+    h.state_mut().ai.idea="# Мир\nГород".into();
+    h.state_mut().cfg.ai.model="local".into();
+    h.run();
+    click(&mut h,"✦ Сгенерировать");
+    let p=h.state().project.as_ref().unwrap();
+    assert_eq!(p.tab,Tab::Production);
+    assert_eq!(vn_studio::production::load_brief(&p.dir).unwrap().source,"# Мир\nГород");
+}
+
+#[test]
+fn character_clipboard_creates_an_independent_cast_member() {
+    let tmp=tempfile::tempdir().unwrap();
+    let mut h=with_project(tmp.path(),NewKind::Manual);
+    click(&mut h,"Персонажи");
+    click(&mut h,"+ Персонаж");
+    click(&mut h,"Копировать персонажа");
+    click(&mut h,"Вставить персонажа");
+    let cast=&story(&h).characters;
+    assert_eq!(cast.len(),2);
+    assert_ne!(cast[0].id,cast[1].id);
+    assert_ne!(cast[0].name,cast[1].name);
+}
+
+#[test]
+fn pasting_a_background_from_clipboard_changes_the_selected_scene() {
+    let tmp=tempfile::tempdir().unwrap();
+    let mut h=with_project(tmp.path(),NewKind::Manual);
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([64,32],egui::Color32::BLUE))));
+    h.run();
+    let p=h.state().project.as_ref().unwrap();
+    let bg=p.story.scenes[0].events.iter().find_map(|e|match &e.kind{EventKind::Background{image,..}=>Some(image),_=>None}).unwrap();
+    assert!(vn_store::media::read(&p.dir,bg).is_ok());
+}

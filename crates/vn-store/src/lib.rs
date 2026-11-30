@@ -7,3 +7,4 @@ pub mod pack;
 pub mod project;
 pub mod saves;
 pub mod media;
+pub mod soundtrack;

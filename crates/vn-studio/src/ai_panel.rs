@@ -20,6 +20,8 @@ pub enum Mode {
 pub struct AiPanel {
     idea_import: crate::manuscript::Importer,
     wish_import: crate::manuscript::Importer,
+    pub request_game: bool,
+    draft_only: bool,
     pub mode: Mode,
     pub idea: String,
     pub wish: String,
@@ -39,7 +41,7 @@ pub struct AiPanel {
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { idea_import: Default::default(), wish_import: Default::default(), mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
+        Self { request_game:false, draft_only:false, idea_import: Default::default(), wish_import: Default::default(), mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
     }
 }
 
@@ -210,7 +212,7 @@ impl AiPanel {
             });
         }
         ui.collapsing("Модели по этапам",|ui|{
-            for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон")] {
+            for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон"),("vision","Иллюстрации Word")] {
                 let config=s.for_role(id);
                 ui.label(format!("{name} — {} / {}",PRESETS[config.preset.min(PRESETS.len()-1)].name,config.model));
                 ui.push_id(id,|ui|ui.horizontal(|ui|{
@@ -275,8 +277,11 @@ impl AiPanel {
         match self.mode {
             Mode::NewStory => {
                 crate::widgets::manuscript_field(ui,"idea",&mut self.idea,5,"Опишите жанр, место, героев и возможные финалы.");
-                self.idea_import.ui(ui,&mut self.idea);
-                row(ui, "Сцен", |ui| ui.add(egui::Slider::new(&mut self.scenes, 2..=20)));
+                self.idea_import.ui(ui,&mut self.idea,&p.dir);
+                ui.checkbox(&mut self.draft_only,"Подготовить только текстовый черновик");
+                if !self.draft_only { ui.weak("Готовая игра: план → сценарий → персонажи, фон и звук → игровой интерфейс и ZIP."); }
+
+                if self.draft_only { row(ui, "Сцен", |ui| ui.add(egui::Slider::new(&mut self.scenes, 2..=20))); }
             }
             Mode::Continue | Mode::Branch => {
                 if self.mode == Mode::Branch {
@@ -306,12 +311,14 @@ impl AiPanel {
                     }
                 }
                 crate::widgets::manuscript_field(ui,"wish",&mut self.wish,3,"Что должно произойти дальше (необязательно)");
-                self.wish_import.ui(ui,&mut self.wish);
+                self.wish_import.ui(ui,&mut self.wish,&p.dir);
             }
         }
-        row(ui, "Язык текста", |ui| ui.add(egui::TextEdit::singleline(&mut self.language).desired_width(120.0)));
+        if self.mode!=Mode::NewStory || self.draft_only {row(ui, "Язык текста", |ui| ui.add(egui::TextEdit::singleline(&mut self.language).desired_width(120.0)));}
         let scene = p.current_scene().cloned();
-        let problem = s.missing().or(match self.mode {
+        let full = self.mode == Mode::NewStory && !self.draft_only;
+        let problem = (if full {None} else {s.missing()}).or(match self.mode {
+            Mode::NewStory if full && (p.story.scenes.len()!=1 || !p.story.scenes[0].events.is_empty()) => Some("Для новой полной игры создайте пустой проект. Текущую историю можно дописать или поставить на вкладке «Производство»."),
             Mode::NewStory if self.idea.trim().is_empty() => Some("Опишите идею истории."),
             Mode::Branch | Mode::Continue if scene.as_ref().is_some_and(|sc|p.brief.locked.contains(&sc.id)) => Some("Сцена закреплена на вкладке «Производство»."),
             Mode::Branch if !scene.as_ref().is_some_and(draft::can_attach_branch) => Some("Выберите сцену с выбором маршрута, переходом или концовкой."),
@@ -320,6 +327,10 @@ impl AiPanel {
         });
         ui.horizontal(|ui| {
             if ui.add_enabled(problem.is_none() && self.job.is_none() && self.draft.is_none(), egui::Button::new(RichText::new("✦ Сгенерировать").color(Color32::WHITE))).clicked() {
+                if full {
+                    self.request_game = true;
+                    return;
+                }
                 let user = match (self.mode, &scene) {
                     (Mode::Branch, Some(sc)) => draft::branch_prompt(&p.story, sc, &self.wish, &self.language),
                     (Mode::Continue, Some(sc)) => draft::continue_prompt(&p.story, sc, &self.wish, &self.language),
@@ -332,7 +343,9 @@ impl AiPanel {
                 let settings = s.clone();
                 let system = if self.mode == Mode::Continue { draft::LINES_PROMPT } else { draft::SYSTEM_PROMPT };
                 self.source_story = Some((p.story.clone(),p.brief.clone()));
-                std::thread::spawn(move || drop(tx.send(ai::ask(&settings, system, &user))));
+                let dir=p.dir.clone();
+                let vision=settings.for_role("vision");
+                std::thread::spawn(move || drop(tx.send(crate::references::expand(&dir,&user,&vision).and_then(|u|ai::ask(&settings,system,&u)))));
                 self.job = Some((rx, self.mode, scene.map(|s| s.id)));
                 self.message = None;
             }

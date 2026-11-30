@@ -105,6 +105,27 @@ fn characters_tab(ui: &mut Ui, p: &mut Project) {
         p.character = Some(c.id.clone());
         p.story.characters.push(c);
     }
+    ui.horizontal_wrapped(|ui| {
+        let selected=p.character.as_ref().and_then(|id|p.story.character(id));
+        if ui.add_enabled(selected.is_some(),egui::Button::new("Копировать персонажа")).clicked() {
+            p.character_clipboard=selected.map(|c|(c.clone(),p.brief.media.voices.get(&c.name).cloned()));
+        }
+        if ui.add_enabled(p.character_clipboard.is_some(),egui::Button::new("Вставить персонажа")).clicked() {
+            if let Some((mut c,voice))=p.character_clipboard.clone(){
+                let original=c.name;
+                c.name=(1..).map(|i|format!("{original} — копия {i}")).find(|n|!p.story.characters.iter().any(|c|&c.name==n)).unwrap();
+                c.id=CharId::new("ch");
+                if let Some(v)=voice {
+                    let mut brief=p.brief.clone();
+                    brief.media.voices.insert(c.name.clone(),v);
+                    if let Err(e)=vn_store::fsutil::write_json(&p.dir.join(crate::production::BRIEF),&brief){p.status=e.to_string();return;}
+                    p.brief=brief;
+                }
+                p.character=Some(c.id.clone());
+                p.story.characters.push(c);
+            }
+        }
+    });
     ui.weak("Перетащите персонажа на сцену, чтобы он появился.");
     let rows: Vec<(CharId, String, [u8; 3])> = p.story.characters.iter().map(|c| (c.id.clone(), c.name.clone(), c.color)).collect();
     for (id, name, color) in rows {

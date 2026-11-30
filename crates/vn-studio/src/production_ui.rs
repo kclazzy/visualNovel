@@ -53,6 +53,25 @@ impl Drop for ProductionPanel {
     }
 }
 impl ProductionPanel {
+    pub fn from_idea(&mut self,p:&mut Project,settings:&AiSettings,source:&str) {
+        p.tab=crate::app::Tab::Production;
+        if self.job.is_some() || self.pending.is_some() {
+            self.status="Завершите текущее задание производства.".into();return;
+        }
+        let mut brief=p.brief.clone();
+        if brief.source != source {brief.plan.clear();brief.source=source.to_owned();}
+        if let Err(e)=write_json(&p.dir.join(production::BRIEF),&brief){self.status=e.to_string();return;}
+        p.brief=brief;
+        if self.media_key.trim().is_empty() && !settings.api_key.is_empty() && settings.base_url.trim_end_matches('/')=="https://api.openai.com/v1" {
+            self.media_key=settings.api_key.clone();
+        }
+        if self.media_key.trim().is_empty() {
+            self.status="Рукопись сохранена. Вставьте ключ OpenAI для изображений и речи и нажмите «Создать игру и собрать ZIP».".into();
+            return;
+        }
+        self.start(Step::Release,p,settings);
+    }
+
     fn start(&mut self, step: Step, p: &Project, settings: &AiSettings) {
         let dir = p.dir.clone();
         let story = p.story.clone();
@@ -81,6 +100,7 @@ impl ProductionPanel {
         self.status = "Подготовка…".into();
         std::thread::spawn(move || {
             let result = (|| {
+                brief.source=crate::references::expand(&dir,&brief.source,&providers.text_ai.for_role("vision"))?;
                 if matches!(step, Step::Stage | Step::Release)
                     && story
                         .scenes
@@ -190,11 +210,24 @@ impl ProductionPanel {
     pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &AiSettings) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Производство новеллы");
+            ui.label("1. Проверьте рукопись   2. Подключите модели   3. Соберите игру");
+            if !self.status.is_empty() { ui.strong(&self.status); }
+            let ready_to_build=p.story.scenes.iter().any(|s|!s.events.is_empty()) || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
+            if ui.add_enabled(ready_to_build && self.job.is_none() && self.pending.is_none(), egui::Button::new("Создать игру и собрать ZIP")).clicked(){
+                self.start(Step::Release,p,settings);
+            }
+            let hints=production::plan_hints(&p.brief);
+            if !hints.is_empty(){
+                egui::CollapsingHeader::new(format!("Подсказки по плану · {}",hints.len())).default_open(true).show(ui,|ui|{egui::ScrollArea::vertical().id_salt("plan-hints").max_height(140.0).show(ui,|ui|{for hint in &hints {ui.label(hint);}});});
+            }
+            ui.collapsing("Что готово в сценах",|ui|{for line in production::readiness(&p.story,&p.files){ui.label(line);}});
+
             let before = p.brief.clone();
+            crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);
             ui.label("Рукопись или идея");
-            ui.weak("Для генерации по главам поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
+            ui.weak("Используйте заголовки Word «Глава 1», «Глава 2» или поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
             crate::widgets::manuscript_field(ui,"source",&mut p.brief.source,5,"");
-            self.importer.ui(ui,&mut p.brief.source);
+            self.importer.ui(ui,&mut p.brief.source,&p.dir);
             ui.label("Закреплённые автором факты и дословные реплики");
             crate::widgets::manuscript_field(ui,"facts",&mut p.brief.facts,3,"");
             ui.label("План сцен и развилок");
@@ -253,7 +286,6 @@ impl ProductionPanel {
             }
             ui.separator();
             ui.label("Текстовая модель задаётся на вкладке «ИИ». Для иллюстраций и синтеза речи используется OpenAI.");
-            crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);
             ui.collapsing("Ключ ElevenLabs для речи и окружения", |ui| {
                 crate::widgets::api_key(ui, "Ключ ElevenLabs", &mut self.ambience_key);
                 ui.label("1. Создайте ключ ElevenLabs с доступом к нужной функции.");
@@ -272,7 +304,6 @@ impl ProductionPanel {
                     (Step::Plan, "Создать план", !p.brief.source.trim().is_empty()),
                     (Step::Script, "Создать сценарий", ready && empty),
                     (Step::Stage, "Поставить сцены", ready),
-                    (Step::Release, "Создать игру и собрать ZIP", ready),
                 ] {
                     if ui
                         .add_enabled(!busy && settings.for_role(match step {Step::Plan=>"plan",Step::Script=>"script",_=>"stage"}).missing().is_none() && enabled, egui::Button::new(label))

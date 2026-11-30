@@ -313,3 +313,24 @@ fn manuscript_chapters_resume_with_one_request_per_unfinished_chapter() {
     assert_eq!(paths[0].transcript.len(), 2);
     assert_eq!(screenplay(tmp.path(), done.clone(), &brief, "m", &author).unwrap(), done);
 }
+
+#[test]
+fn complete_production_ships_cast_background_music_fx_voice_and_interface() {
+    let tmp=tempfile::tempdir().unwrap();
+    let dir=tmp.path();
+    let base=vn_store::project::create(dir,"Город").unwrap();
+    let brief=Brief{source:"Глава о городе".into(),..Default::default()};
+    let cloud=FakeCloud{requests:Cell::new(0),interrupt:Cell::new(false)};
+    let story=produce(dir,base,&brief,"test",&cloud,&mut |_|{}).unwrap();
+    let web=vn_store::export::export_web(dir,&story).unwrap();
+    let shipped:Story=serde_json::from_slice(&std::fs::read(web.join("story.json")).unwrap()).unwrap();
+    for ch in &shipped.characters {assert!(web.join(&ch.expressions[0].image).is_file());}
+    for sc in &shipped.scenes {
+        assert!(sc.events.iter().any(|e|matches!(&e.kind,EventKind::Background{image,..} if web.join(image).is_file())));
+        assert!(sc.events.iter().any(|e|matches!(&e.kind,EventKind::PlayMusic{track,..} if web.join(track).is_file())));
+        assert!(sc.events.iter().any(|e|matches!(&e.kind,EventKind::Sound{file,..} if web.join(file).is_file())));
+        assert!(sc.events.iter().any(|e|matches!(e.kind,EventKind::DialogBox{..})));
+        for e in &sc.events {if let EventKind::Say{sound,..}=&e.kind{assert!(web.join(sound.as_ref().unwrap()).is_file());}}
+    }
+    assert!(std::fs::read_to_string(web.join("index.html")).unwrap().contains("id=\"choices\""));
+}
