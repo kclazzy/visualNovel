@@ -62,17 +62,15 @@ impl ProductionPanel {
         if brief.source != source {brief.plan.clear();brief.source=source.to_owned();}
         if let Err(e)=write_json(&p.dir.join(production::BRIEF),&brief){self.status=e.to_string();return;}
         p.brief=brief;
-        if self.media_key.trim().is_empty() && !settings.api_key.is_empty() && settings.base_url.trim_end_matches('/')=="https://api.openai.com/v1" {
+        if settings.for_production(&self.media_key,&self.ambience_key).single_model==Some(false)
+            && self.media_key.trim().is_empty() && settings.base_url.trim_end_matches('/')=="https://api.openai.com/v1" {
             self.media_key=settings.api_key.clone();
-        }
-        if self.media_key.trim().is_empty() && (settings.assigned("image").is_none() || !p.brief.media.speech.starts_with("eleven_")) {
-            self.status="Рукопись сохранена. Вставьте ключ OpenAI для изображений и речи и нажмите «Создать игру и собрать ZIP».".into();
-            return;
         }
         self.start(Step::Release,p,settings);
     }
 
     fn start(&mut self, step: Step, p: &Project, settings: &AiSettings) {
+        let settings=settings.for_production(&self.media_key,&self.ambience_key);
         let dir = p.dir.clone();
         let story = p.story.clone();
         let mut brief = p.brief.clone();
@@ -210,6 +208,18 @@ impl ProductionPanel {
     pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &mut AiSettings, ai_panel: &mut crate::ai_panel::AiPanel) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Производство новеллы");
+            let mut single=settings.for_production(&self.media_key,&self.ambience_key).single_model==Some(true);
+            if ui.checkbox(&mut single,"Одна выбранная модель для всех этапов").changed(){settings.single_model=Some(single);}
+            if single {
+                ui.label("Модель пишет сценарий и рисует геометрические иллюстрации. Музыка и эффекты создаются в редакторе.");
+                if crate::single_model::speech_available(){ui.weak("Озвучка: системный голос.");}
+                else{ui.weak("Реплики будут с субтитрами. Для озвучки в Linux установите espeak-ng и перезапустите редактор.");}
+            }
+            ui.collapsing("Локальные модели · Ollama",|ui|{
+                ui.label("qwen2.5:7b — для первого запуска; qwen2.5:14b — для более подробных сцен при достаточной памяти. Для русского диалога также попробуйте gemma3:12b.");
+                ui.monospace("ollama pull qwen2.5:7b");
+                ui.label("Запустите Ollama, выберите провайдера Ollama и укажите ID загруженной модели.");
+            });
             ai_panel.production_connection(ui,settings,&p.brief);
             if !self.status.is_empty() { ui.strong(&self.status); }
             let ready_to_build=p.story.scenes.iter().any(|s|!s.events.is_empty()) || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
@@ -223,7 +233,7 @@ impl ProductionPanel {
             ui.collapsing("Что готово в сценах",|ui|{for line in production::readiness(&p.story,&p.files){ui.label(line);}});
 
             let before = p.brief.clone();
-            crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);
+            if !single {crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);}
             ui.label("Рукопись или идея");
             ui.weak("Используйте заголовки Word «Глава 1», «Глава 2» или поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
             crate::widgets::manuscript_field(ui,"source",&mut p.brief.source,5,"");
@@ -250,6 +260,7 @@ impl ProductionPanel {
             }
             ui.collapsing("Модели графики и озвучки",|ui|{
                 ui.checkbox(&mut p.brief.media.variants,"Создавать новые эмоции по эталонному портрету");
+                if single { ui.label("Выбранная текстовая модель задаёт форму и палитру изображений."); return; }
                 for (label,id) in [("Фон",&mut p.brief.media.background),("Портрет",&mut p.brief.media.portrait),("Речь",&mut p.brief.media.speech)] {
                     ui.label(label);
                     ui.text_edit_singleline(id);
@@ -285,16 +296,18 @@ impl ProductionPanel {
                 }
             }
             ui.separator();
-            ui.label("Текстовая модель задаётся на вкладке «ИИ». Для иллюстраций и синтеза речи используется OpenAI.");
-            ui.collapsing("Ключ ElevenLabs для речи и окружения", |ui| {
+
+            if !single {ui.collapsing("Ключ ElevenLabs для речи и окружения", |ui| {
                 crate::widgets::api_key(ui, "Ключ ElevenLabs", &mut self.ambience_key);
                 ui.label("1. Создайте ключ ElevenLabs с доступом к нужной функции.");
                 ui.label("2. Вставьте ключ выше. Для озвучки укажите модель eleven_… и voice_id в настройках речи.");
                 ui.label("3. Запустите постановку одной сцены и прослушайте результат.");
                 ui.hyperlink_to("Документация ElevenLabs", "https://elevenlabs.io/docs");
             });
+            }
+            let effective=settings.for_production(&self.media_key,&self.ambience_key);
             let media=p.brief.media.clone();
-            self.routes.ui(ui,p,||Providers{text_ai:settings.clone(),media:media.clone(),media_key:self.media_key.clone(),ambience_key:self.ambience_key.clone(),paused:Default::default()});
+            self.routes.ui(ui,p,||Providers{text_ai:effective.clone(),media:media.clone(),media_key:self.media_key.clone(),ambience_key:self.ambience_key.clone(),paused:Default::default()});
 
             let empty = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
             let ready = !empty || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
@@ -306,7 +319,7 @@ impl ProductionPanel {
                     (Step::Stage, "Поставить сцены", ready),
                 ] {
                     if ui
-                        .add_enabled(!busy && settings.for_role(match step {Step::Plan=>"plan",Step::Script=>"script",_=>"stage"}).missing().is_none() && enabled, egui::Button::new(label))
+                        .add_enabled(!busy && effective.for_role(match step {Step::Plan=>"plan",Step::Script=>"script",_=>"stage"}).missing().is_none() && enabled, egui::Button::new(label))
                         .clicked()
                     {
                         self.start(step, p, settings);

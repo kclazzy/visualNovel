@@ -252,8 +252,6 @@ impl Editor {
         } else {
             Media::Background
         };
-        let (base, key, model) =
-            production::image_connection(&cfg.ai, &p.brief.media, media_key, kind)?;
         let prompt = self.response.clone();
         let reference = if self.reference.is_empty() {
             None
@@ -263,6 +261,13 @@ impl Editor {
             }
             Some(std::fs::read(p.dir.join(&self.reference)).map_err(|e| e.to_string())?)
         };
+        let effective=cfg.ai.for_production(media_key,"");
+        if effective.single_model==Some(true){
+            self.start(move||crate::single_model::paint(&effective,kind,&prompt,reference.as_deref()).map(Reply::Image));
+            return Ok(());
+        }
+        let (base, key, model) =
+            production::image_connection(&cfg.ai, &p.brief.media, media_key, kind)?;
         self.start(move || {
             production::fetch_media(
                 base.trim_end_matches('/'),
@@ -416,7 +421,7 @@ impl Editor {
                 .assigned("image")
                 .map(|s| s.model)
                 .unwrap_or_else(|| p.brief.media.model(kind).into());
-            ui.label(format!("Изображение · {model}. Выберите художника в «Подключение и модели → Модели по этапам»."));
+            if cfg.ai.for_production(media_key,"").single_model==Some(true){ui.label(format!("Геометрическая иллюстрация · {}",cfg.ai.model));} else {ui.label(format!("Изображение · {model}. Выберите художника в «Подключение и модели → Модели по этапам»."));}
             if ui.button("Создать изображение по заданию").clicked() {
                 if let Err(e) = self.image_request(p, cfg, media_key) {
                     self.error = e;
@@ -476,7 +481,7 @@ impl Editor {
                     }
                 });
                 let role = if self.kind.image() { "stage" } else { "script" };
-                let settings = cfg.ai.for_role(role);
+                let settings = cfg.ai.for_production(media_key,"").for_role(role);
                 ui.label(format!("Текст · {}", settings.model));
                 if self.job.is_some() {
                     ui.spinner();
@@ -509,7 +514,7 @@ impl Editor {
                         let system = self.kind.system();
                         let dir = p.dir.clone();
                         let source = p.brief.source.clone();
-                        let vision = cfg.ai.for_role("vision");
+                        let vision = cfg.ai.for_production(media_key,"").for_role("vision");
                         self.start(move || {
                             let source = crate::references::expand(&dir, &source, &vision)?;
                             ai::ask(

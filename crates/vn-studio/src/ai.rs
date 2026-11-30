@@ -41,6 +41,8 @@ pub const PRESETS: [Preset; 14] = [
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiSettings {
     #[serde(default)]
+    pub single_model: Option<bool>,
+    #[serde(default)]
     connections: std::collections::BTreeMap<usize,(String,String,String)>,
     #[serde(default)]
     roles: std::collections::BTreeMap<String,(usize,String)>,
@@ -53,11 +55,18 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { connections: Default::default(), roles: Default::default(), preset: 0, protocol: PRESETS[0].protocol, base_url: PRESETS[0].base_url.into(), api_key: String::new(), model: String::new() }
+        Self { single_model: None, connections: Default::default(), roles: Default::default(), preset: 0, protocol: PRESETS[0].protocol, base_url: PRESETS[0].base_url.into(), api_key: String::new(), model: String::new() }
     }
 }
 
 impl AiSettings {
+    pub fn for_production(&self, media_key: &str, ambience_key: &str) -> Self {
+        let mut settings = self.clone();
+        let single = self.single_model.unwrap_or_else(|| !self.roles.contains_key("image") && media_key.trim().is_empty() && ambience_key.trim().is_empty());
+        if single { settings.roles.clear(); }
+        settings.single_model = Some(single);
+        settings
+    }
     pub fn use_preset(&mut self, index: usize) {
         self.connections.insert(self.preset,(self.base_url.clone(),self.api_key.clone(),self.model.clone()));
         let p = &PRESETS[index];

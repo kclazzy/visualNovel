@@ -153,3 +153,34 @@ fn illustration_reaches_vision_model_as_pixels_and_caption_is_reused() {
     assert_eq!(requests.len(),1);
     assert!(requests[0].2.contains("data:image/jpeg;base64,"));
 }
+
+#[test]
+fn a_single_text_connection_paints_a_scene_without_an_image_key() {
+    use vn_studio::production::{Cloud,Media,Providers};
+    let design=serde_json::json!({"scenes":[{"key":"s","name":"Маяк","lines":[{"speaker":"Вера","text":"Свет!"}],"ending":"Утро"}],"background":"Маяк","pause":0.2,"expression":"neutral","base":"#101020","shapes":[{"kind":"rect","box":[10,10,90,90],"color":"#ccaa00"}]});
+    let answer=serde_json::json!({"choices":[{"message":{"content":design.to_string()}}]});
+    let (base,seen)=serve(vec![("/v1/chat/completions",200,answer.to_string().into_bytes())]);
+    let providers=Providers{text_ai:local_ai(&base,0,"").for_production("",""),media:Default::default(),media_key:String::new(),ambience_key:String::new(),paused:Default::default()};
+    let png=providers.asset(Media::Background,"Маяк в сумерках").unwrap();
+    let img=image::load_from_memory(&png).unwrap().into_rgba8();
+    assert_eq!(img.get_pixel(img.width()/2,img.height()/2).0,[204,170,0,255]);
+    assert_eq!(img.get_pixel(0,0).0,[16,16,32,255]);
+    assert!(seen.lock().unwrap()[0].2.contains("Маяк в сумерках"));
+    let tmp=tempfile::tempdir().unwrap();
+    let project=vn_store::project::create(tmp.path(),"Утро").unwrap();
+    let brief=vn_studio::production::Brief{source:"Вера идёт к маяку.".into(),..Default::default()};
+    providers.check_models(&brief.media,&["plan","script","stage"],true).unwrap();
+    let story=vn_studio::production::produce(tmp.path(),project,&brief,"test-model",&providers,&mut |_|{}).unwrap();
+    let web=vn_store::export::export_web(tmp.path(),&story).unwrap();
+    assert!(web.with_extension("zip").is_file());
+    if providers.speech_enabled() {
+        let voiced=story.scenes.iter().flat_map(|sc| &sc.events).find_map(|e| match &e.kind {
+            vn_core::model::EventKind::Say {sound:Some(path),..} => Some(path), _ => None
+        }).expect("Озвученная реплика");
+        assert!(voiced.ends_with(".wav"));
+        vn_store::media::read(&web,voiced).unwrap();
+    }
+    let portrait=&story.characters[0].expressions[0].image;
+    assert_eq!(image::open(web.join(portrait)).unwrap().into_rgba8().get_pixel(0,0).0[3],0);
+    assert!(seen.lock().unwrap().iter().all(|(url,_,body)|url.contains("/chat/completions") && body.contains("test-model")));
+}

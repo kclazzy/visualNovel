@@ -95,6 +95,8 @@ pub enum Media {
 }
 
 pub trait Cloud {
+    fn system_voice(&self) -> bool {false}
+    fn speech_enabled(&self) -> bool {true}
     fn image_cache_model(&self) -> Option<String> { None }
     fn portrait_edit(&self, _prompt: &str, _reference: &[u8]) -> Result<Vec<u8>, String> {
         Err("Этот провайдер не поддерживает редактирование портретов".into())
@@ -130,6 +132,8 @@ pub(crate) fn image_connection(ai: &AiSettings, media: &MediaConfig, key: &str, 
 }
 
 impl Providers {
+    fn single_model(&self) -> bool { self.text_ai.single_model == Some(true) }
+
     fn check_active(&self) -> Result<(), String> {
         if self.paused.load(std::sync::atomic::Ordering::Acquire) {
             Err("Производство приостановлено. Готовые материалы сохранены.".into())
@@ -140,16 +144,20 @@ impl Providers {
 }
 
 impl Cloud for Providers {
+    fn system_voice(&self) -> bool {self.single_model()}
+    fn speech_enabled(&self) -> bool {!self.system_voice() || crate::single_model::speech_available()}
     fn image_cache_model(&self) -> Option<String> {
+        if self.single_model(){return Some(format!("geometry-v1/{}/{}", self.text_ai.base_url,self.text_ai.model));}
         self.text_ai.assigned("image").map(|s| format!("{}/{}",s.base_url,s.model))
     }
     fn portrait_edit(&self, prompt: &str, reference: &[u8]) -> Result<Vec<u8>, String> {
         self.check_active()?;
+        if self.single_model(){return crate::single_model::paint(&self.text_ai,Media::Portrait,prompt,Some(reference));}
         let (base,key,model) = image_connection(&self.text_ai,&self.media,&self.media_key,Media::Portrait)?;
         fetch_media(base.trim_end_matches('/'), &key, Media::Portrait, prompt, &model, "", "", Some(reference))
     }
     fn ambience_enabled(&self) -> bool {
-        !self.ambience_key.trim().is_empty()
+        !self.single_model() && !self.ambience_key.trim().is_empty()
     }
     fn text(&self, system: &str, prompt: &str) -> Result<String, String> {
         self.check_active()?;
@@ -166,6 +174,7 @@ impl Cloud for Providers {
     }
     fn speech(&self, text: &str, voice: &str, instructions: &str) -> Result<Vec<u8>, String> {
         self.check_active()?;
+        if self.single_model(){return crate::single_model::speech(text);}
         if self.media.speech.starts_with("eleven_") {
             if self.ambience_key.trim().is_empty()
                 || !voice.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -226,6 +235,7 @@ impl Cloud for Providers {
             return Ok(bytes);
         }
         if matches!(kind, Media::Portrait | Media::Background) {
+            if self.single_model(){return crate::single_model::paint(&self.text_ai,kind,prompt,None);}
             let (base,key,model) = image_connection(&self.text_ai,&self.media,&self.media_key,kind)?;
             return fetch_media(base.trim_end_matches('/'), &key, kind, prompt, &model, "", "", None);
         }
@@ -461,10 +471,11 @@ pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, clou
     Ok(story)
 }
 
-fn resource_path(kind: Media, prompt: &str, media: &MediaConfig, voice: &str, instructions: &str) -> String {
+fn resource_path(cloud:&impl Cloud, kind: Media, prompt: &str, media: &MediaConfig, voice: &str, instructions: &str) -> String {
     let (folder, ext) = match kind {
         Media::Portrait => ("characters", "png"),
         Media::Background => ("backgrounds", "png"),
+        Media::Voice if cloud.system_voice() => ("sounds", "wav"),
         _ => ("sounds", "mp3"),
     };
     let model = match kind {
@@ -486,7 +497,7 @@ fn resource(
     let cache_model = if matches!(kind, Media::Background | Media::Portrait) {
         cloud.image_cache_model()
     } else { None };
-    let rel = resource_path(kind, prompt, media, voice, cache_model.as_deref().unwrap_or(instructions));
+    let rel = resource_path(cloud,kind, prompt, media, voice, cache_model.as_deref().unwrap_or(instructions));
     cache(dir, &rel, || {
         if kind == Media::Voice {
             cloud.speech(prompt, voice, instructions)
@@ -632,8 +643,8 @@ pub fn produce(
             if let EventKind::Say{speaker:None,text,sound,..}=&mut event.kind {
                 let instructions=guide::SPEECH.task(&brief);
                 let voice=brief.media.voice("Рассказчик");
-                let target=resource_path(Media::Voice,text,&brief.media,voice,&instructions);
-                if sound.is_none() || sound.as_ref().is_some_and(|p|p.starts_with("assets/sounds/ai-") && (*p!=target || !dir.join(p).is_file())) {
+                let target=resource_path(cloud,Media::Voice,text,&brief.media,voice,&instructions);
+                if cloud.speech_enabled() && (sound.is_none() || sound.as_ref().is_some_and(|p|p.starts_with("assets/sounds/ai-") && (*p!=target || !dir.join(p).is_file()))) {
                     *sound=Some(resource(dir,Media::Voice,text,cloud,&brief.media,voice,&instructions)?);
                 }
             }
@@ -718,7 +729,7 @@ pub fn produce(
                 let outdated = sound.as_ref().is_some_and(|p| {
                     p.starts_with("assets/sounds/ai-")
                         && (*p
-                            != resource_path(
+                            != resource_path(cloud,
                                 Media::Voice,
                                 text,
                                 &brief.media,
@@ -727,7 +738,7 @@ pub fn produce(
                             )
                             || !dir.join(p).is_file())
                 });
-                if sound.is_none() || outdated {
+                if cloud.speech_enabled() && (sound.is_none() || outdated) {
                     progress(format!("Озвучка — {}", ch.name));
                     *sound = Some(resource(
                         dir,
@@ -1122,7 +1133,7 @@ impl Providers {
                 if let Some(msg) = s.missing() {
                     return Err(format!("{role}: {msg}"));
                 }
-                if s.preset != 5 && checked.insert((s.base_url.clone(), s.model.clone())) {
+                if !self.single_model() && s.preset != 5 && checked.insert((s.base_url.clone(), s.model.clone())) {
                     let names = ai::list_models(&s)?;
                     if !names
                         .iter()
@@ -1133,7 +1144,7 @@ impl Providers {
                 }
             }
         }
-        if check_media {
+        if check_media && !self.single_model() {
             let mut ids = BTreeSet::new();
             if self.text_ai.assigned("image").is_some() {
                 image_connection(&self.text_ai,media,&self.media_key,Media::Background)?;

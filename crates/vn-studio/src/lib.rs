@@ -4,6 +4,7 @@ pub mod ai_panel;
 pub mod app;
 pub mod config;
 mod elements;
+mod single_model;
 pub mod extra;
 pub mod graph;
 pub mod history;

@@ -67,6 +67,12 @@ pub fn expand(dir: &Path, source: &str, settings: &AiSettings) -> Result<String,
         if id(&bytes) != key {
             return Err("Изменился файл иллюстрации. Импортируйте его снова.".into());
         }
+        if settings.single_model==Some(true) {
+            let map=crate::single_model::swatches(&bytes)?;
+            result.push_str(&format!(" [Референс: карта цветов по строкам. Не придумывай нечитаемые подписи.\n{map}] "));
+            rest=after;
+            continue;
+        }
         let model_id = id(format!("v1 {:?} {} {}", settings.protocol, settings.base_url, settings.model).as_bytes());
         let cache = dir.join("production/cache").join(format!("vision-{model_id}-{key}.txt"));
         let caption = match fs::read_to_string(&cache) {

@@ -19,6 +19,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p vn-studio -p vn-player
       - run: cargo test -p vn-core -p vn-store
+      - run: cargo test -p vn-studio --test network a_single_text_connection_paints_a_scene_without_an_image_key
       # Установщик собирается и здесь, чтобы ошибка в нём не всплыла только при выпуске.
       - name: Собрать установщик
         shell: pwsh
