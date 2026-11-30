@@ -221,6 +221,15 @@ pub fn import_asset(dir: &Path, kind: AssetKind, src: &Path) -> Result<String, S
     if !kind.extensions().contains(&ext.as_str()) {
         return Err(format!("«{}»: для раздела «{}» подходят файлы {}", src.display(), kind.title(), kind.extensions().join(", ")));
     }
+    if !kind.is_audio() {
+        let file = std::fs::File::open(src).map_err(|e| e.to_string())?;
+        if file.metadata().map_err(|e|e.to_string())?.len()>64*1024*1024{return Err("Размер файла изображения превышает 64 МиБ.".into());}
+        let reader=image::ImageReader::new(std::io::BufReader::new(file)).with_guessed_format().map_err(|e| e.to_string())?;
+        let (w,h)=reader.into_dimensions().map_err(|e|format!("Изображение не читается: {e}"))?;
+        if u64::from(w)*u64::from(h)>32_000_000 {return Err(format!("Фон или спрайт имеет размер {w}×{h}. Уменьшите изображение до 32 мегапикселей."));}
+        let bytes=fs::read(src).map_err(|e|e.to_string())?;
+        crate::media::validate(&format!("import.{ext}"),&bytes)?;
+    }
     let folder = dir.join(kind.folder());
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let stem = safe_name(src.file_stem().and_then(|s| s.to_str()).unwrap_or("file"));
@@ -386,7 +395,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         sample(tmp.path());
         let outside = tmp.path().join("мой фон (1).PNG");
-        fs::write(&outside, b"png").unwrap();
+        fs::write(&outside, include_bytes!("../tests/media/frame.png")).unwrap();
         let a = import_asset(tmp.path(), AssetKind::Background, &outside).unwrap();
         let b = import_asset(tmp.path(), AssetKind::Background, &outside).unwrap();
         assert_eq!(a, "assets/backgrounds/мой_фон__1_.png");

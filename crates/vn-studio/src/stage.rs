@@ -31,8 +31,32 @@ fn dropped(p: &mut Project, what: &Dragged, x: f32) {
     }
 }
 
+fn paste_background(dir:&std::path::Path,img:&egui::ColorImage)->Result<String,String>{
+    let [w,h]=img.size;
+    if w==0 || h==0 || w.checked_mul(h)!=Some(img.pixels.len()) || img.pixels.len()>32_000_000 {
+        return Err("Вставьте изображение размером до 32 мегапикселей.".into());
+    }
+    let mut data=Vec::new();
+    let rgba:Vec<_>=img.pixels.iter().flat_map(|c|c.to_srgba_unmultiplied()).collect();
+    use image::ImageEncoder;
+    image::codecs::png::PngEncoder::new(&mut data).write_image(&rgba,w as u32,h as u32,image::ExtendedColorType::Rgba8).map_err(|e|e.to_string())?;
+    let path=format!("assets/backgrounds/{}.png",new_id("clipboard"));
+    vn_store::fsutil::write_atomic(&dir.join(&path),&data).map_err(|e|e.to_string())?;
+    Ok(path)
+}
+
 pub fn ui(ui: &mut Ui, p: &mut Project) {
     let ctx = ui.ctx().clone();
+    if ui.small_button("Вставить фон из буфера").clicked(){
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    let pasted=ui.input(|i|i.events.iter().find_map(|e|match e {egui::Event::PasteImage(img)=>Some(img.clone()),_=>None}));
+    if let Some(img)=pasted {
+        match paste_background(&p.dir,&img) {
+            Ok(path)=>{p.files.insert(path.clone());dropped(p,&Dragged::Asset(path),0.5);}
+            Err(e)=>p.status=e,
+        }
+    }
     let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
     painter.rect_filled(resp.rect, 0.0, Color32::from_gray(18));
     let stage = draw::fit(resp.rect.shrink(6.0), p.story.meta.resolution);

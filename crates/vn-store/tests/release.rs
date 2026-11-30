@@ -54,3 +54,17 @@ fn broken_audio_names_the_file_that_needs_replacing() {
     std::fs::write(tmp.path().join(rel), b"ID3 corrupt").unwrap();
     assert!(export::export_web(tmp.path(), &story).unwrap_err().contains(rel));
 }
+
+#[test]
+fn manually_imported_corrupt_background_leaves_the_project_usable() {
+    let tmp=tempfile::tempdir().unwrap();
+    let dir=tmp.path();
+    let story=project::create(dir,"Фон").unwrap();
+    let src=dir.join("manual.png");
+    std::fs::write(&src,b"broken").unwrap();
+    assert!(project::import_asset(dir,project::AssetKind::Background,&src).is_err());
+    assert!(project::list_assets(dir).is_empty());
+    std::fs::write(&src,include_bytes!("media/frame.png")).unwrap();
+    assert!(project::import_asset(dir,project::AssetKind::Background,&src).is_ok());
+    assert!(export::export_web(dir,&story).is_ok());
+}

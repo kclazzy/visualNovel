@@ -31,13 +31,22 @@ const MAX_SIDE: u32 = 2560;
 /// Текстура, не нужная столько секунд, выгружается из памяти.
 const KEEP_SECONDS: f64 = 90.0;
 
-fn decode(bytes: &[u8]) -> Option<ColorImage> {
-    let mut img = image::load_from_memory(bytes).ok()?;
-    if img.width().max(img.height()) > MAX_SIDE {
-        img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
+fn decode(bytes: &[u8], max_side: u32) -> Option<ColorImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut img = reader.decode().ok()?;
+    if img.width().max(img.height()) > max_side {
+        img = img.resize(max_side, max_side, image::imageops::FilterType::Triangle);
     }
     let rgba = img.to_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Some(ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
 }
 
 enum Slot {
@@ -48,16 +57,29 @@ enum Slot {
 
 /// Кэш текстур. Файлы читаются и декодируются в фоновом потоке, окно при этом не замирает.
 pub struct Textures {
-    assets: Arc<dyn Assets>,
+    requests: Sender<(String, u32, Context)>,
     slots: HashMap<String, Slot>,
-    tx: Sender<(String, Option<ColorImage>)>,
     rx: Receiver<(String, Option<ColorImage>)>,
 }
 
 impl Textures {
     pub fn new(assets: Arc<dyn Assets>) -> Self {
-        let (tx, rx) = channel();
-        Self { assets, slots: HashMap::new(), tx, rx }
+        let (requests, jobs) = channel::<(String, u32, Context)>();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        std::thread::spawn(move || {
+            for (name, max_side, ctx) in jobs {
+                let image = assets.read(&name).and_then(|bytes| decode(&bytes, max_side));
+                if tx.send((name, image)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self {
+            requests,
+            slots: HashMap::new(),
+            rx,
+        }
     }
 
     /// Текстура по пути ресурса; `None`, пока она грузится или если файла нет.
@@ -81,12 +103,8 @@ impl Textures {
             Some(_) => None,
             None => {
                 self.slots.insert(path.to_string(), Slot::Loading);
-                let (assets, tx, ctx, name) = (self.assets.clone(), self.tx.clone(), ctx.clone(), path.to_string());
-                std::thread::spawn(move || {
-                    let image = assets.read(&name).and_then(|b| decode(&b));
-                    let _ = tx.send((name, image));
-                    ctx.request_repaint();
-                });
+                let max_side = ctx.input(|i| i.max_texture_side).clamp(1, MAX_SIDE as usize) as u32;
+                let _ = self.requests.send((path.to_owned(), max_side, ctx.clone()));
                 None
             }
         }
@@ -94,12 +112,15 @@ impl Textures {
 
     /// Все ли перечисленные изображения уже загружены (или отсутствуют).
     pub fn settled(&self, paths: &[&str]) -> bool {
-        paths.iter().all(|p| p.is_empty() || matches!(self.slots.get(*p), Some(Slot::Ready(..) | Slot::Missing)))
+        paths
+            .iter()
+            .all(|p| p.is_empty() || matches!(self.slots.get(*p), Some(Slot::Ready(..) | Slot::Missing)))
     }
 
     /// Выгрузить давно не использованные текстуры.
     pub fn collect_garbage(&mut self, now: f64) {
-        self.slots.retain(|_, s| !matches!(s, Slot::Ready(_, used) if now - *used > KEEP_SECONDS));
+        self.slots
+            .retain(|_, s| !matches!(s, Slot::Ready(_, used) if now - *used > KEEP_SECONDS));
     }
 
     /// Забыть файл (его заменили на диске) или все файлы сразу.
@@ -108,5 +129,15 @@ impl Textures {
             Some(p) => drop(self.slots.remove(p)),
             None => self.slots.clear(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manual_background_respects_the_device_texture_limit() {
+        let image = decode(include_bytes!("../../vn-store/tests/media/red.png"), 8).unwrap();
+        assert_eq!(image.size, [8, 8]);
     }
 }
