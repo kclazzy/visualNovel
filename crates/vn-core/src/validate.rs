@@ -170,6 +170,7 @@ impl<'a> Checker<'a> {
         }
         for (i, e) in s.events.iter().enumerate() {
             self.at.1 = Some(e.id.clone());
+            if let Some(condition) = &e.background_when { self.cond(condition); }
             self.event(e);
             if e.kind.is_terminal() && i + 1 < s.events.len() {
                 self.warn("События после этого никогда не выполнятся".into());

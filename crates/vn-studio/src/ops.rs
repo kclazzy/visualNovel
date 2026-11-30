@@ -234,6 +234,8 @@ pub fn rename_var(story: &mut Story, old: &str, new: &str) -> usize {
     let (from, to) = (format!("{{{old}}}"), format!("{{{new}}}"));
     let mut touched = 0;
     for e in story.scenes.iter_mut().flat_map(|s| &mut s.events) {
+        let previous_condition = e.background_when.clone();
+        if let Some(c) = &mut e.background_when { rename_in_cond(c, old, new); }
         let before = e.kind.clone();
         let fix_op = |op: &mut VarOp| {
             if op.var == old {
@@ -256,7 +258,7 @@ pub fn rename_var(story: &mut Story, old: &str, new: &str) -> usize {
             }
             _ => {}
         }
-        touched += usize::from(e.kind != before);
+        touched += usize::from(e.kind != before || previous_condition != e.background_when);
     }
     touched
 }

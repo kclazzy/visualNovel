@@ -9,7 +9,7 @@ use vn_core::templates::{duplicate_chapter, duplicate_scene, Template};
 use vn_core::validate::{validate, Severity};
 
 fn ev(id: &str, kind: EventKind) -> Event {
-    Event { id: id.into(), delay: 0.0, kind }
+    Event { id: id.into(), background_when: None, delay: 0.0, kind }
 }
 
 fn say(id: &str, speaker: Option<&str>, text: &str) -> Event {

@@ -219,6 +219,10 @@ pub fn ui(ui: &mut Ui, p: &mut Project) {
     };
     let Some(event) = p.story.scene_mut(&sid).and_then(|s| s.events.get_mut(i)) else { return };
     let id = event.id.clone();
+    if matches!(event.kind, EventKind::Background { .. }) {
+        ui.label("Условие показа фона (пусто — всегда)");
+        widgets::cond_edit(ui, (&id, "background"), &mut event.background_when);
+    }
     ui.horizontal(|ui| {
         ui.strong(event.kind.title());
         ui.separator();

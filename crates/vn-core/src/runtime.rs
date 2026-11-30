@@ -290,6 +290,11 @@ impl Runtime {
                 return;
             };
             self.state.event = Some(ev.id.clone());
+            if matches!(ev.kind, EventKind::Background { .. }) && ev.background_when.as_ref().is_some_and(|c| !c.eval(&self.state.vars)) {
+                self.idx += 1;
+                skip_delay = false;
+                continue;
+            }
             if ev.delay > 0.0 && !skip_delay {
                 self.pending = Pending::Delay(ev.delay);
                 return;

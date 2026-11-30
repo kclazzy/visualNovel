@@ -351,6 +351,8 @@ pub enum EventKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub id: EventId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_when: Option<Cond>,
     /// Пауза перед событием, секунд.
     #[serde(default)]
     pub delay: f32,
@@ -360,7 +362,7 @@ pub struct Event {
 
 impl Event {
     pub fn new(kind: EventKind) -> Self {
-        Self { id: EventId::new("ev"), delay: 0.0, kind }
+        Self { id: EventId::new("ev"), background_when: None, delay: 0.0, kind }
     }
 }
 
@@ -566,7 +568,7 @@ mod tests {
 
     #[test]
     fn event_json_is_flat_and_round_trips() {
-        let e = Event { id: "ev_1".into(), delay: 0.5, kind: EventKind::Goto { scene: "sc_2".into() } };
+        let e = Event { id: "ev_1".into(), background_when: None, delay: 0.5, kind: EventKind::Goto { scene: "sc_2".into() } };
         let json = serde_json::to_value(&e).unwrap();
         assert_eq!(json, serde_json::json!({"id":"ev_1","delay":0.5,"type":"goto","scene":"sc_2"}));
         assert_eq!(serde_json::from_value::<Event>(json).unwrap(), e);

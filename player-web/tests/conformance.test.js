@@ -89,3 +89,24 @@ test('негодные сохранения отвергаются с понят
   assert.strictEqual(code(JSON.stringify({ ...trace.save_sample, save_version: 99 })), 'too_new');
   assert.strictEqual(code(JSON.stringify(trace.save_sample)), 'ok');
 });
+
+test('Один зал после выбора показывает освещённый или тёмный фон', () => {
+  const story = clone(trace.story);
+  const scene = story.scenes[0];
+  const options = [false, true].map(lit => ({
+    id: String(lit), text: String(lit), effects: [{var: 'light', action: 'set', value: lit}]
+  }));
+  scene.events = [
+    {id:'choose', type:'choice', prompt:'Включить свет?', options},
+    {id:'dark', type:'background', image:'dark.png', fade:0},
+    {id:'lit', type:'background', image:'lit.png', fade:0,
+      background_when:{op:'cmp',var:'light',cmp:'eq',value:true}},
+    {id:'end',type:'end',title:'Зал'}
+  ];
+  for (const lit of [false, true]) {
+    const rt = VN.Runtime.start(story, scene.id);
+    assert.ok(rt.choose(String(lit)));
+    assert.equal(rt.state.vars.light, lit);
+    assert.equal(rt.state.stage.background, lit ? 'lit.png' : 'dark.png');
+  }
+});

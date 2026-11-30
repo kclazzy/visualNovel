@@ -279,6 +279,11 @@
           return;
         }
         this.state.event = ev.id;
+        if (ev.type === "background" && ev.background_when && !evalCond(ev.background_when, this.state.vars)) {
+          this.idx++;
+          skipDelay = false;
+          continue;
+        }
         if ((ev.delay || 0) > 0 && !skipDelay) {
           this.pending = { k: 'delay', seconds: ev.delay };
           return;

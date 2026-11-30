@@ -9,7 +9,7 @@ use vn_core::runtime::Runtime;
 use vn_core::save::{parse_save, Restored, SaveError};
 
 fn ev(id: &str, kind: EventKind) -> Event {
-    Event { id: id.into(), delay: 0.0, kind }
+    Event { id: id.into(), background_when: None, delay: 0.0, kind }
 }
 
 fn say(id: &str, speaker: Option<&str>, style: TextStyle, text: &str) -> Event {
