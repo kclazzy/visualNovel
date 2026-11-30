@@ -707,12 +707,9 @@ impl Studio {
                 Tab::Wardrobe => extra::wardrobe_ui(ui, p),
                 Tab::Endings => extra::endings_ui(ui, p),
                 Tab::Production => {
-                    ui.collapsing("Провайдеры и модели по этапам", |ui| {
-                        egui::ScrollArea::vertical().id_salt("production-connections").max_height(300.0).show(ui, |ui| {
-                            if self.ai.connections(ui, &mut self.cfg.ai, &p.brief) { self.cfg.save(&self.cfg_path); }
-                        });
-                    });
-                    self.production.ui(ui,p,&self.cfg.ai);
+                    let before = self.cfg.ai.clone();
+                    self.production.ui(ui, p, &mut self.cfg.ai, &mut self.ai);
+                    if self.cfg.ai != before { self.cfg.save(&self.cfg_path); }
                 }
                 Tab::Ai => {
                     if ui.button("Из рукописи в готовую игру…").clicked() { p.tab = Tab::Production; }

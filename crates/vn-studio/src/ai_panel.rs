@@ -138,7 +138,19 @@ impl AiPanel {
     }
 
     fn settings_ui(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
-        ui.strong("Подключение ИИ");
+        self.connection_fields(ui, s);
+        self.connection_guide(ui, s, brief);
+    }
+
+    pub(crate) fn production_connection(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
+        self.poll(ui);
+        self.connection_fields(ui,s);
+        if let Some(Err(error)) = &self.message { ui.colored_label(Color32::LIGHT_RED, error); }
+        ui.collapsing("Инструкция и модели по этапам", |ui| self.connection_guide(ui, s, brief));
+    }
+
+    fn connection_fields(&mut self, ui: &mut Ui, s: &mut AiSettings) {
+        ui.strong("Провайдер для текста");
         let before = s.preset;
         let mut preset = s.preset.min(PRESETS.len() - 1);
         egui::ComboBox::from_id_salt("ai-preset").selected_text(PRESETS[preset].name).width(250.0).show_ui(ui, |ui| {
@@ -190,8 +202,10 @@ impl AiPanel {
         if s.protocol == Protocol::Anthropic && s.preset != 4 {
             ui.weak("Протокол: Anthropic");
         }
-        ui.add_space(6.0);
-        let provider = &PRESETS[preset];
+    }
+
+    fn connection_guide(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
+        let provider = &PRESETS[s.preset.min(PRESETS.len() - 1)];
         let model = s.model.trim();
         let selected = if model.is_empty() { provider.name.to_string() } else { format!("{} / {model}", provider.name) };
         ui.strong(format!("Подключение — {selected}"));

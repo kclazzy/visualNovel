@@ -583,3 +583,16 @@ fn each_text_tool_applies_its_draft_to_the_project() {
         }
     }
 }
+
+#[test]
+fn production_can_select_deepseek_without_opening_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Manual);
+    click(&mut h, "Производство");
+    h.get_by_label("Провайдер для текста");
+    h.get_by_value("Ollama (локально)").click();
+    h.run();
+    click(&mut h, "DeepSeek");
+    assert_eq!(h.state().cfg.ai.for_role("script").base_url, "https://api.deepseek.com/v1");
+    assert_eq!(vn_studio::config::AppConfig::load(&tmp.path().join("config/studio.json")).ai.preset, h.state().cfg.ai.preset);
+}

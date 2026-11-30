@@ -207,10 +207,10 @@ impl ProductionPanel {
         job.step == Step::Release
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &AiSettings) {
+    pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &mut AiSettings, ai_panel: &mut crate::ai_panel::AiPanel) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Производство новеллы");
-            ui.label("1. Проверьте рукопись   2. Подключите модели   3. Соберите игру");
+            ai_panel.production_connection(ui,settings,&p.brief);
             if !self.status.is_empty() { ui.strong(&self.status); }
             let ready_to_build=p.story.scenes.iter().any(|s|!s.events.is_empty()) || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
             if ui.add_enabled(ready_to_build && self.job.is_none() && self.pending.is_none(), egui::Button::new("Создать игру и собрать ZIP")).clicked(){
