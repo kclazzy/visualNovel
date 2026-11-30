@@ -175,7 +175,30 @@ pub(crate) fn speech(text: &str) -> Result<Vec<u8>, String> {
     let file = dir.path().join("voice.wav");
     let mut cmd = command().ok_or("Для системной речи установите espeak-ng.")?;
     #[cfg(windows)]
-    cmd.args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; [Console]::InputEncoding=[Text.Encoding]::UTF8; $line=[Console]::In.ReadToEnd(); if ($line -match '[\u0400-\u04ff]') { $v=$s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq 'ru' } | Select-Object -First 1; if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } }; $s.SetOutputToWaveFile($env:VN_VOICE_FILE); $s.Speak($line); $s.Dispose()"#]).env("VN_VOICE_FILE",&file);
+    {
+        let source = dir.path().join("line.json");
+        let latin = phonetic_russian(text);
+        std::fs::write(
+            &source,
+            serde_json::json!({"text":text,"latin":latin}).to_string(),
+        )
+        .map_err(|e| e.to_string())?;
+        cmd.args(["-NoProfile","-NonInteractive","-Command",r#"
+            $ErrorActionPreference='Stop'
+            Add-Type -AssemblyName System.Speech
+            $s=New-Object System.Speech.Synthesis.SpeechSynthesizer
+            $data=[IO.File]::ReadAllText($env:VN_VOICE_TEXT) | ConvertFrom-Json
+            $line=$data.text
+            if ($line -match '[\u0400-\u04ff]') {
+                $v=$s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq 'ru' } | Select-Object -First 1
+                if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } else { $line=$data.latin }
+            }
+            $s.SetOutputToWaveFile($env:VN_VOICE_FILE)
+            $s.Speak([string]$line)
+            $s.SetOutputToNull()
+            $s.Dispose()
+        "#]).env("VN_VOICE_FILE",&file).env("VN_VOICE_TEXT",&source);
+    }
     #[cfg(not(windows))]
     cmd.args([
         "--stdin",
@@ -196,6 +219,7 @@ pub(crate) fn speech(text: &str) -> Result<Vec<u8>, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
     child
         .stdin
         .take()
@@ -210,4 +234,32 @@ pub(crate) fn speech(text: &str) -> Result<Vec<u8>, String> {
         ));
     }
     std::fs::read(file).map_err(|e| e.to_string())
+}
+
+#[cfg(any(windows, test))]
+fn phonetic_russian(text: &str) -> String {
+    const LETTERS: [&str; 32] = [
+        "a", "b", "v", "g", "d", "ye", "zh", "z", "ee", "y", "k", "l", "m", "n", "o", "p", "r",
+        "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya",
+    ];
+    let mut out = String::new();
+    for letter in text.chars() {
+        match letter.to_lowercase().next().unwrap_or(letter) {
+            c @ 'а'..='я' => out.push_str(LETTERS[(c as u32 - 'а' as u32) as usize]),
+            'ё' => out.push_str("yo"),
+            _ => out.push(letter),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn missing_russian_voice_can_read_the_same_line_phonetically() {
+        assert_eq!(
+            super::phonetic_russian("Свет! Ёж у маяка."),
+            "svyet! yozh u mayaka."
+        );
+    }
 }
