@@ -61,6 +61,7 @@ pub struct Built {
 }
 
 pub struct Project {
+    pub(crate) element: Option<crate::elements::Editor>,
     pub brief: crate::production::Brief,
     pub dir: PathBuf,
     pub story: Story,
@@ -105,6 +106,7 @@ impl Project {
         }
         let confirm = project::read_autosave(dir).filter(|s| *s != story).map(|s| Confirm::Autosave(Box::new(s)));
         Ok(Project {
+            element: None,
             brief: crate::production::load_brief(dir)?,
             dir: dir.to_path_buf(),
             scene: story.meta.start_scene.clone().or_else(|| story.scenes.first().map(|s| s.id.clone())),
@@ -696,6 +698,7 @@ impl Studio {
             ui.separator();
             match p.tab {
                 Tab::Stage => {
+                    crate::elements::button(ui, p, crate::elements::Kind::Scene);
                     egui::Panel::bottom("props").resizable(true).default_size(240.0).min_size(200.0).show(ui, |ui| props::ui(ui, p));
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| stage::ui(ui, p));
                 }
@@ -703,7 +706,14 @@ impl Studio {
                 Tab::Preview => extra::preview_ui(ui, p),
                 Tab::Wardrobe => extra::wardrobe_ui(ui, p),
                 Tab::Endings => extra::endings_ui(ui, p),
-                Tab::Production => self.production.ui(ui,p,&self.cfg.ai),
+                Tab::Production => {
+                    ui.collapsing("Провайдеры и модели по этапам", |ui| {
+                        egui::ScrollArea::vertical().id_salt("production-connections").max_height(300.0).show(ui, |ui| {
+                            if self.ai.connections(ui, &mut self.cfg.ai, &p.brief) { self.cfg.save(&self.cfg_path); }
+                        });
+                    });
+                    self.production.ui(ui,p,&self.cfg.ai);
+                }
                 Tab::Ai => {
                     if ui.button("Из рукописи в готовую игру…").clicked() { p.tab = Tab::Production; }
                     if self.ai.ui(ui, &mut self.cfg.ai, p) {
@@ -715,6 +725,11 @@ impl Studio {
                 }
             }
         });
+        if let Some(mut editor) = p.element.take() {
+            if editor.show(&ctx, p, &mut self.ai, &mut self.cfg, &self.production.media_key, &self.cfg_path) {
+                p.element = Some(editor);
+            }
+        }
         if let Some(path)=self.production.routes.open.take(){self.open_project(&path);}
         let now = ui.input(|i| i.time);
         if let Some(p) = &mut self.project {

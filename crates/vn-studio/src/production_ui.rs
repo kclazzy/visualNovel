@@ -38,7 +38,7 @@ pub struct ProductionPanel {
     pub routes: crate::routes_ui::RoutePanel,
     job: Option<Job>,
     deploy: Option<Receiver<Result<String, String>>>,
-    media_key: String,
+    pub(crate) media_key: String,
     ambience_key: String,
     paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     site: String,
@@ -65,7 +65,7 @@ impl ProductionPanel {
         if self.media_key.trim().is_empty() && !settings.api_key.is_empty() && settings.base_url.trim_end_matches('/')=="https://api.openai.com/v1" {
             self.media_key=settings.api_key.clone();
         }
-        if self.media_key.trim().is_empty() {
+        if self.media_key.trim().is_empty() && (settings.assigned("image").is_none() || !p.brief.media.speech.starts_with("eleven_")) {
             self.status="Рукопись сохранена. Вставьте ключ OpenAI для изображений и речи и нажмите «Создать игру и собрать ZIP».".into();
             return;
         }

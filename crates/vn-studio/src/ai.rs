@@ -66,6 +66,7 @@ impl AiSettings {
         (self.base_url,self.api_key,self.model)=self.connections.get(&index).cloned().unwrap_or_else(||(p.base_url.into(),String::new(),String::new()));
     }
     pub fn assign_role(&mut self,role:&str){self.roles.insert(role.into(),(self.preset,self.model.clone()));}
+    pub fn assigned(&self, role: &str) -> Option<Self> { self.roles.get(role).map(|_| self.for_role(role)) }
     pub fn clear_role(&mut self,role:&str){self.roles.remove(role);}
     pub fn for_role(&self,role:&str)->Self{
         let mut settings=self.clone();

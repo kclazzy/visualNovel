@@ -130,6 +130,13 @@ impl AiPanel {
         }
     }
 
+    pub(crate) fn connections(&mut self, ui: &mut Ui, settings: &mut AiSettings, brief: &crate::production::Brief) -> bool {
+        self.poll(ui);
+        let before = settings.clone();
+        self.settings_ui(ui, settings, brief);
+        before != *settings
+    }
+
     fn settings_ui(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
         ui.strong("Подключение ИИ");
         let before = s.preset;
@@ -212,12 +219,16 @@ impl AiPanel {
             });
         }
         ui.collapsing("Модели по этапам",|ui|{
-            for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон"),("vision","Иллюстрации Word")] {
+            for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон"),("vision","Иллюстрации Word"),("image","Художник · Images API")] {
                 let config=s.for_role(id);
-                ui.label(format!("{name} — {} / {}",PRESETS[config.preset.min(PRESETS.len()-1)].name,config.model));
+                if id == "image" && s.assigned(id).is_none() {
+                    ui.label("Художник — настройки графики производства");
+                } else {
+                    ui.label(format!("{name} — {} / {}",PRESETS[config.preset.min(PRESETS.len()-1)].name,config.model));
+                }
                 ui.push_id(id,|ui|ui.horizontal(|ui|{
-                    if ui.add_enabled(s.missing().is_none(),egui::Button::new("Назначить выбранную")).clicked(){s.assign_role(id);}
-                    if ui.button("Следовать общему выбору").clicked(){s.clear_role(id);}
+                    if ui.add_enabled(s.missing().is_none() && (id != "image" || s.protocol == Protocol::OpenAi),egui::Button::new("Назначить выбранную")).clicked(){s.assign_role(id);}
+                    if ui.button(if id == "image" { "Использовать настройки графики" } else { "Следовать общему выбору" }).clicked(){s.clear_role(id);}
                 }));
             }
         });

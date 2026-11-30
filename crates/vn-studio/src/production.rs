@@ -95,6 +95,7 @@ pub enum Media {
 }
 
 pub trait Cloud {
+    fn image_cache_model(&self) -> Option<String> { None }
     fn portrait_edit(&self, _prompt: &str, _reference: &[u8]) -> Result<Vec<u8>, String> {
         Err("Этот провайдер не поддерживает редактирование портретов".into())
     }
@@ -116,6 +117,18 @@ pub struct Providers {
     pub paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+pub(crate) fn image_connection(ai: &AiSettings, media: &MediaConfig, key: &str, kind: Media) -> Result<(String,String,String),String> {
+    if let Some(image) = ai.assigned("image") {
+        if let Some(msg) = image.missing() { return Err(msg.into()); }
+        if image.protocol != ai::Protocol::OpenAi { return Err("Выберите подключение с Images API.".into()); }
+        return Ok((image.base_url,image.api_key,image.model));
+    }
+    let base = "https://api.openai.com/v1";
+    let key = if key.trim().is_empty() && ai.base_url.trim_end_matches('/') == base { &ai.api_key } else { key };
+    if key.trim().is_empty() {return Err("Назначьте модель с Images API в разделе «Модели по этапам» или введите ключ графики на вкладке «Производство».".into());}
+    Ok((base.into(),key.into(),media.model(kind).into()))
+}
+
 impl Providers {
     fn check_active(&self) -> Result<(), String> {
         if self.paused.load(std::sync::atomic::Ordering::Acquire) {
@@ -127,18 +140,13 @@ impl Providers {
 }
 
 impl Cloud for Providers {
+    fn image_cache_model(&self) -> Option<String> {
+        self.text_ai.assigned("image").map(|s| format!("{}/{}",s.base_url,s.model))
+    }
     fn portrait_edit(&self, prompt: &str, reference: &[u8]) -> Result<Vec<u8>, String> {
         self.check_active()?;
-        fetch_media(
-            "https://api.openai.com/v1",
-            &self.media_key,
-            Media::Portrait,
-            prompt,
-            &self.media.portrait,
-            "",
-            "",
-            Some(reference),
-        )
+        let (base,key,model) = image_connection(&self.text_ai,&self.media,&self.media_key,Media::Portrait)?;
+        fetch_media(base.trim_end_matches('/'), &key, Media::Portrait, prompt, &model, "", "", Some(reference))
     }
     fn ambience_enabled(&self) -> bool {
         !self.ambience_key.trim().is_empty()
@@ -217,23 +225,15 @@ impl Cloud for Providers {
             }
             return Ok(bytes);
         }
-        if self.media_key.trim().is_empty() {
-            return Err("Укажите ключ OpenAI для создания недостающего изображения или озвучки.".into());
+        if matches!(kind, Media::Portrait | Media::Background) {
+            let (base,key,model) = image_connection(&self.text_ai,&self.media,&self.media_key,kind)?;
+            return fetch_media(base.trim_end_matches('/'), &key, kind, prompt, &model, "", "", None);
         }
-        fetch_media(
-            "https://api.openai.com/v1",
-            &self.media_key,
-            kind,
-            prompt,
-            self.media.model(kind),
-            "alloy",
-            "",
-            None,
-        )
+        fetch_media("https://api.openai.com/v1", &self.media_key, kind, prompt, self.media.model(kind), "alloy", "", None)
     }
 }
 
-fn fetch_media(
+pub(crate) fn fetch_media(
     base: &str,
     key: &str,
     kind: Media,
@@ -255,6 +255,9 @@ fn fetch_media(
                 "background":if media == Media::Portrait {"transparent"} else {"opaque"},"output_format":"png"}),
         ),
     };
+    if !model.starts_with("gpt-image-") && matches!(kind,Media::Background|Media::Portrait) {
+        body = json!({"model":model,"prompt":prompt,"n":1,"response_format":"b64_json"});
+    }
     if let Some(bytes) = reference {
         let mime = if bytes.starts_with(b"\x89PNG") {
             "image/png"
@@ -480,7 +483,10 @@ fn resource(
     voice: &str,
     instructions: &str,
 ) -> Result<String, String> {
-    let rel = resource_path(kind, prompt, media, voice, instructions);
+    let cache_model = if matches!(kind, Media::Background | Media::Portrait) {
+        cloud.image_cache_model()
+    } else { None };
+    let rel = resource_path(kind, prompt, media, voice, cache_model.as_deref().unwrap_or(instructions));
     cache(dir, &rel, || {
         if kind == Media::Voice {
             cloud.speech(prompt, voice, instructions)
@@ -507,7 +513,7 @@ fn direct(
     model: &str,
     cloud: &impl Cloud,
     sc: &Scene,
-    characters: &[Character],
+    story: &Story,
     brief: &Brief,
 ) -> Result<Direction, String> {
     let lines: Vec<_> = sc
@@ -521,11 +527,11 @@ fn direct(
             }
         })
         .collect();
-    let cast: Vec<_> = characters
+    let cast: Vec<_> = story.characters
         .iter()
-        .map(|c| (&c.name, c.expressions.iter().map(|e| &e.name).collect::<Vec<_>>()))
+        .map(|c| (&c.name, &c.description, &c.expressions))
         .collect();
-    let request = json!({"new_expressions":if brief.media.variants{"Можно предложить новое выражение, подходящее к эмоциональному перелому."}else{"Выбери существующее выражение."},"scene":sc.name,"lines":lines,"cast":cast,"style":brief.style,"facts":brief.facts,"production_plan":brief.plan}).to_string();
+    let request = json!({"context":route_context(story,sc,brief),"scene_description":sc.description,"variables":story.variables,"new_expressions":if brief.media.variants{"Можно предложить новое выражение, подходящее к эмоциональному перелому."}else{"Выбери существующее выражение."},"scene":sc.name,"lines":lines,"cast":cast,"style":brief.style,"facts":brief.facts,"production_plan":brief.plan}).to_string();
     text(dir, model, cloud, DIRECTOR, &guide::STAGE.prompt(brief, &request), |s| {
         let shot: Direction =
             serde_json::from_str(s.trim().trim_start_matches("```json").trim_end_matches("```").trim()).map_err(err)?;
@@ -550,6 +556,7 @@ pub fn produce(
         brief.plan = plan(dir, &brief, model, cloud)?;
     }
     let mut story = screenplay(dir, base, &brief, model, cloud)?;
+    let screenplay = story.clone();
     for sc in &mut story.scenes {
         if brief.locked.contains(&sc.id) {
             continue;
@@ -559,7 +566,7 @@ pub fn produce(
         let shot = if sc.events.iter().any(|e| matches!(e.kind, EventKind::Background { .. })) {
             None
         } else {
-            let shot = direct(dir, model, cloud, sc, &story.characters, &brief)?;
+            let shot = direct(dir, model, cloud, sc, &screenplay, &brief)?;
             let bg = resource(
                 dir,
                 Media::Background,
@@ -675,7 +682,7 @@ pub fn produce(
                         let prompt =
                             guide::PORTRAIT.prompt(&brief, &format!("{}: выражение лица — {emotion}. {}", ch.name, brief.style));
                         let key = hash(&[
-                            &brief.media.portrait,
+                            cloud.image_cache_model().as_deref().unwrap_or(&brief.media.portrait),
                             &prompt,
                             &STANDARD.encode(digest(&SHA256, &reference).as_ref()),
                         ]);
@@ -1127,11 +1134,16 @@ impl Providers {
             }
         }
         if check_media {
-            let mut ids = BTreeSet::from([media.background.as_str(), media.portrait.as_str()]);
+            let mut ids = BTreeSet::new();
+            if self.text_ai.assigned("image").is_some() {
+                image_connection(&self.text_ai,media,&self.media_key,Media::Background)?;
+            } else {
+                ids.extend([media.background.as_str(), media.portrait.as_str()]);
+            }
             if !media.speech.starts_with("eleven_") {
                 ids.insert(media.speech.as_str());
             }
-            if self.media_key.trim().is_empty() {
+            if !ids.is_empty() && self.media_key.trim().is_empty() {
                 return Err("Введите ключ OpenAI для проверки медиа.".into());
             }
             for id in ids {

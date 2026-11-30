@@ -3,6 +3,7 @@ pub mod ai;
 pub mod ai_panel;
 pub mod app;
 pub mod config;
+mod elements;
 pub mod extra;
 pub mod graph;
 pub mod history;

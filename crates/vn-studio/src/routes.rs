@@ -59,10 +59,14 @@ pub fn migrate_facts(brief: &mut Brief) {
 
 /// Повторяем выборы до входа в нужную сцену. Более поздние реплики и выборы в контекст не попадают.
 pub fn history_at(story: &Story, route: &Route, target: &SceneId, brief: &Brief) -> Option<String> {
+    history_at_event(story,route,target,None,brief)
+}
+
+pub(crate) fn history_at_event(story: &Story, route: &Route, target: &SceneId, event: Option<&EventId>, brief: &Brief) -> Option<String> {
     let mut rt = Runtime::new(story.clone());
     let mut decisions = route.decisions.iter();
     for _ in 0..10_000 {
-        if &rt.state.scene == target {
+        if &rt.state.scene == target && event.is_none_or(|id|rt.state.event.as_ref()==Some(id)) {
             let endpoint = if target == &route.end_scene {
                 brief.route_facts.get(&route.key)
             } else {

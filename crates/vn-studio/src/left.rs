@@ -100,6 +100,8 @@ fn scenes_tab(ui: &mut Ui, p: &mut Project) {
 }
 
 fn characters_tab(ui: &mut Ui, p: &mut Project) {
+    crate::elements::button(ui, p, crate::elements::Kind::Character);
+    crate::elements::button(ui, p, crate::elements::Kind::Portrait);
     if ui.button("+ Персонаж").clicked() {
         let c = Character::new(&format!("Персонаж {}", p.story.characters.len() + 1));
         p.character = Some(c.id.clone());
@@ -194,6 +196,7 @@ fn characters_tab(ui: &mut Ui, p: &mut Project) {
 }
 
 fn assets_tab(ui: &mut Ui, p: &mut Project) {
+    crate::elements::button(ui, p, crate::elements::Kind::Background);
     ui.horizontal(|ui| {
         if ui.button("⟳ Обновить список").on_hover_text("Перечитать папку assets (если файлы меняли вне редактора)").clicked() {
             p.rescan();
@@ -259,6 +262,7 @@ fn assets_tab(ui: &mut Ui, p: &mut Project) {
 }
 
 fn variables_tab(ui: &mut Ui, p: &mut Project) {
+    crate::elements::button(ui, p, crate::elements::Kind::Variable);
     if ui.button("+ Переменная").clicked() {
         p.story.variables.push(VarDef { name: format!("переменная_{}", p.story.variables.len() + 1), initial: Value::Int(0), description: String::new() });
     }

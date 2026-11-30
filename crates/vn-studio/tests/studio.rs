@@ -1,4 +1,5 @@
 //! Редактор глазами автора: щелчки по кнопкам, проверяется то, что окажется в проекте и на диске.
+mod support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use std::path::Path;
@@ -413,4 +414,172 @@ fn pasting_a_background_from_clipboard_changes_the_selected_scene() {
     let p=h.state().project.as_ref().unwrap();
     let bg=p.story.scenes[0].events.iter().find_map(|e|match &e.kind{EventKind::Background{image,..}=>Some(image),_=>None}).unwrap();
     assert!(vn_store::media::read(&p.dir,bg).is_ok());
+}
+
+#[test]
+fn variable_generator_opens_in_editor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Manual);
+    click(&mut h, "Переменные");
+    click(&mut h, "Создать переменную с ИИ");
+    assert!(h.get_all_by_label("Подготовить черновик").next().is_some());
+}
+
+#[test]
+fn artist_brief_becomes_a_conditional_image_in_both_exported_routes() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Manual);
+    let brief = json!({"prompt":"Маяк в красном свете","when":"свет == true"});
+    let chat = json!({"choices":[{"message":{"content":brief.to_string()}}]});
+    let image = include_bytes!("../../vn-store/tests/media/red.png");
+    let picture = json!({"data":[{"b64_json":STANDARD.encode(image)}]});
+    let (base, requests) = support::serve(vec![
+        ("/v1/chat/completions", 200, chat.to_string().into_bytes()),
+        (
+            "/v1/images/generations",
+            200,
+            picture.to_string().into_bytes(),
+        ),
+    ]);
+    let settings = &mut h.state_mut().cfg.ai;
+    settings.base_url = format!("{base}/v1");
+    settings.model = "painter".into();
+    settings.assign_role("image");
+    settings.model = "writer".into();
+    let p = h.state_mut().project.as_mut().unwrap();
+    let dark = "assets/backgrounds/маяк.png";
+    std::fs::write(
+        p.dir.join(dark),
+        include_bytes!("../../vn-store/tests/media/frame.png"),
+    )
+    .unwrap();
+    p.files.insert(dark.into());
+    p.story.variables.push(VarDef {
+        name: "свет".into(),
+        description: "Включили маяк".into(),
+        initial: Value::Bool(false),
+    });
+    let mut options = vec![];
+    for (title, lit) in [("Оставить тёмным", false), ("Зажечь маяк", true)]
+    {
+        let mut option = ChoiceOption::new(title, None);
+        option.effects.push(VarOp {
+            var: "свет".into(),
+            action: VarAction::Set,
+            value: Value::Bool(lit),
+        });
+        options.push(option);
+    }
+    let bg = Event::new(EventKind::Background {
+        image: dark.into(),
+        fade: 0.0,
+    });
+    p.event = Some(bg.id.clone());
+    p.story.scenes[0].events = vec![
+        Event::new(EventKind::Choice {
+            prompt: "Что сделать?".into(),
+            options: options.clone(),
+        }),
+        bg,
+        Event::new(EventKind::Say {
+            speaker: None,
+            style: TextStyle::Narration,
+            text: "Так выглядит маяк.".into(),
+            expression: None,
+            speed: None,
+            sound: None,
+            look: Default::default(),
+        }),
+        Event::new(EventKind::End {
+            title: "Маяк".into(),
+        }),
+    ];
+    h.run();
+    click(&mut h, "Ресурсы");
+    click(&mut h, "Создать фон с ИИ");
+    click(&mut h, "Выбрать прохождение до сцены");
+    click(&mut h, "Подготовить черновик");
+    click(&mut h, "Создать изображение по заданию");
+    h.get_by_label("Применить к проекту").scroll_to_me();
+    h.run();
+    click(&mut h, "Применить к проекту");
+    let log = requests.lock().unwrap();
+    assert!(log[0].2.contains("Зажечь маяк") && log[0].2.contains("writer"));
+    assert!(log[0].2.contains("Состояние при входе"));
+    assert!(log[1].2.contains("красном свете") && log[1].2.contains("painter"));
+    drop(log);
+    click(&mut h, "Собрать");
+    click(&mut h, "Веб-игра для телефона и компьютера (.zip)");
+    let p = h.state().project.as_ref().unwrap();
+    let build = &p.built.as_ref().unwrap().path;
+    let exported: Story =
+        serde_json::from_slice(&std::fs::read(build.join("story.json")).unwrap()).unwrap();
+    for (i, option) in options.iter().enumerate() {
+        let mut rt = vn_core::runtime::Runtime::new(exported.clone());
+        assert!(rt.choose(&option.id));
+        assert_eq!(rt.state.vars["свет"], Value::Bool(i == 1));
+        let path = rt.state.stage.background.as_ref().unwrap();
+        assert_eq!(
+            path == dark,
+            i == 0,
+            "{:?} status={}",
+            exported.scenes[0].events,
+            p.status
+        );
+        if i == 1 {
+            assert_eq!(std::fs::read(build.join(path)).unwrap(), image);
+        }
+    }
+}
+
+#[test]
+fn each_text_tool_applies_its_draft_to_the_project() {
+    use serde_json::json;
+    for (tab, button, draft) in [
+        (
+            "Сцена",
+            "Дополнить сцену с ИИ",
+            json!({"scenes":[{"key":"s","name":"Маяк","lines":[{"text":"На берегу туман."}]}]}),
+        ),
+        (
+            "Персонажи",
+            "Создать персонажа с ИИ",
+            json!({"name":"Мира","description":"Смотрительница в зелёном плаще"}),
+        ),
+        (
+            "Переменные",
+            "Создать переменную с ИИ",
+            json!({"name":"свет","description":"Зажжён ли маяк","initial":false}),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut h = with_project(tmp.path(), NewKind::Manual);
+        let reply = json!({"choices":[{"message":{"content":draft.to_string()}}]});
+        let (base, _) = support::serve(vec![(
+            "/chat/completions",
+            200,
+            reply.to_string().into_bytes(),
+        )]);
+        h.state_mut().cfg.ai.base_url = base;
+        h.state_mut().cfg.ai.model = "writer".into();
+        click(&mut h, tab);
+        click(&mut h, button);
+        click(&mut h, "Подготовить черновик");
+        h.get_by_label("Применить к проекту").scroll_to_me();
+        h.run();
+        click(&mut h, "Применить к проекту");
+        let s = story(&h);
+        match tab {
+            "Сцена" => assert!(
+                matches!(&s.scenes[0].events[0].kind, EventKind::Say{text,..} if text=="На берегу туман.")
+            ),
+            "Персонажи" => assert_eq!(
+                s.characters[0].description,
+                "Смотрительница в зелёном плаще"
+            ),
+            _ => assert_eq!(s.variables[0].initial, Value::Bool(false)),
+        }
+    }
 }
