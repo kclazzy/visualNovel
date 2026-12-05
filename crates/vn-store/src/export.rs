@@ -35,17 +35,53 @@ F9 — быстрая загрузка, Ctrl — пропуск прочитан
 pub fn export_desktop(project: &Path, story: &Story, player: &Path) -> Result<PathBuf, String> {
     let name = safe_name(&story.meta.name);
     let out = project.join("builds").join(&name);
-    let e = io("Не удалось собрать игру");
-    fs::create_dir_all(out.join("config")).map_err(&e)?;
     let exe = match player.extension().and_then(|x| x.to_str()) {
         Some(ext) => format!("{name}.{ext}"),
         None => name.clone(),
     };
-    fs::copy(player, out.join(&exe)).map_err(|err| format!("Не найден плеер «{}»: {err}. Он должен лежать рядом с редактором.", player.display()))?;
+    write_desktop(project,story,player,&out,&exe)?;
+    Ok(out)
+}
+
+fn write_desktop(project:&Path,story:&Story,player:&Path,out:&Path,exe:&str)->Result<(),String>{
+    let e = io("Не удалось собрать игру");
+    fs::create_dir_all(out.join("config")).map_err(&e)?;
+    fs::copy(player, out.join(exe)).map_err(|err| format!("Не найден плеер «{}»: {err}. Он должен лежать рядом с редактором.", player.display()))?;
     write_atomic(&out.join(PACK_FILE), &pack::build(story, Some(project))?).map_err(&e)?;
     write_json(&out.join("config/game.json"), &serde_json::json!({ "fullscreen": story.meta.fullscreen, "resolution": story.meta.resolution })).map_err(&e)?;
-    write_atomic(&out.join("README.txt"), readme(story, &exe).as_bytes()).map_err(&e)?;
-    Ok(out)
+    write_atomic(&out.join("README.txt"), readme(story, exe).as_bytes()).map_err(&e)?;
+    Ok(())
+}
+
+/// Each depot has a fresh content root. Build scripts and instructions stay outside it.
+pub fn export_steam(project:&Path, story:&Story, player:&Path, ids:Option<(u32,u32)>) -> Result<PathBuf,String> {
+    if matches!(ids,Some((0,_))|Some((_,0))){return Err("Steam ID должен быть положительным числом.".into());}
+    let builds=project.join("builds");
+    fs::create_dir_all(&builds).map_err(io("Папка сборок"))?;
+    let staging=tempfile::Builder::new().prefix("steam-").tempdir_in(builds).map_err(io("Папка Steam"))?;
+    let root=staging.path();
+    let exe=if player.extension().is_some_and(|e|e=="exe"){"Game.exe"}else{"Game"};
+    write_desktop(project,story,player,&root.join("content"),exe)?;
+    let mut guide=format!("Для запуска откройте content/{exe}. В Steam можно выбрать «Добавить стороннюю игру» и указать этот файл. В параметрах запуска Steamworks укажите {exe} относительно корня депо и платформу этой сборки.\n");
+    if let Some((app,depot))=ids{
+        let script=format!(r#""AppBuild"
+{{
+    "AppID" "{app}"
+    "Desc" "Visual Novel Studio build"
+    "ContentRoot" "../content"
+    "BuildOutput" "../output"
+    "Depots" {{
+        "{depot}" {{
+            "FileMapping" {{ "LocalPath" "*" "DepotPath" "." "recursive" "1" }}
+        }}
+    }}
+}}
+"#);
+        write_atomic(&root.join("scripts/app_build.vdf"),script.as_bytes()).map_err(io("Сценарий SteamPipe"))?;
+        guide.push_str("Для загрузки войдите в SteamCMD под своей сборочной учётной записью Steamworks и выполните run_app_build с абсолютным путём к scripts/app_build.vdf. Активируйте сборку на тестовой ветке в Steamworks.\n");
+    } else { guide.push_str("Для подготовки сценария загрузки в SteamPipe повторите сборку, указав App ID и Depot ID из Steamworks.\n"); }
+    write_atomic(&root.join("STEAM.txt"),guide.as_bytes()).map_err(io("Инструкция Steam"))?;
+    Ok(staging.keep())
 }
 
 /// Что входит в файл обновления.
@@ -299,5 +335,24 @@ mod tests {
         let mut zip = zip::ZipArchive::new(fs::File::open(tmp.path().join("builds/Моя__новелла_-web.zip")).unwrap()).unwrap();
         assert!(zip.by_name("index.html").is_ok() && zip.by_name("story.json").is_ok());
         export_web(tmp.path(), &story).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod steam_tests {
+    use super::*;
+    #[test]
+    fn steam_depot_contains_only_the_playable_distribution() {
+        let tmp=tempfile::tempdir().unwrap();
+        let story=crate::project::create(tmp.path(),"Маяк").unwrap();
+        let player=tmp.path().join("vn-player.exe");
+        fs::write(&player,b"player").unwrap();
+        let out=export_steam(tmp.path(),&story,&player,Some((123,456))).unwrap();
+        assert_eq!(fs::read(out.join("content/Game.exe")).unwrap(),b"player");
+        crate::pack::Pack::open(fs::read(out.join("content").join(PACK_FILE)).unwrap()).unwrap();
+        let vdf=fs::read_to_string(out.join("scripts/app_build.vdf")).unwrap();
+        assert!(vdf.contains("\"AppID\" \"123\"") && vdf.contains("\"456\"") && vdf.contains("../content"));
+        assert!(!out.join("content/scripts").exists());
+        assert!(!export_steam(tmp.path(),&story,&player,None).unwrap().join("scripts/app_build.vdf").exists());
     }
 }
