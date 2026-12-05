@@ -43,6 +43,7 @@ struct FrameCheck {
 pub struct ProductionPanel {
     frames: Option<FrameCheck>,
     importer: crate::manuscript::Importer,
+    field_imports:std::collections::BTreeMap<String,crate::manuscript::Importer>,
     pub routes: crate::routes_ui::RoutePanel,
     job: Option<Job>,
     deploy: Option<Receiver<Result<String, String>>>,
@@ -250,6 +251,7 @@ impl ProductionPanel {
     pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &mut AiSettings, ai_panel: &mut crate::ai_panel::AiPanel) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Производство новеллы");
+            crate::stage_import::ui(ui,p);
             let mut single=settings.for_production(&self.media_key,&self.ambience_key).single_model==Some(true);
             if ui.checkbox(&mut single,"Одна выбранная модель для всех этапов").changed(){settings.single_model=Some(single);}
             if single {
@@ -285,10 +287,13 @@ impl ProductionPanel {
             self.importer.ui(ui,&mut p.brief.source,&p.dir);
             ui.label("Закреплённые автором факты и дословные реплики");
             crate::widgets::manuscript_field(ui,"facts",&mut p.brief.facts,3,"");
+            ui.push_id("import-facts",|ui|self.field_imports.entry("facts".into()).or_default().ui(ui,&mut p.brief.facts,&p.dir));
             ui.label("План сцен и развилок");
             crate::widgets::manuscript_field(ui,"plan",&mut p.brief.plan,4,"");
+            ui.push_id("import-plan",|ui|self.field_imports.entry("plan".into()).or_default().ui(ui,&mut p.brief.plan,&p.dir));
             ui.label("Художественный стиль");
             ui.text_edit_singleline(&mut p.brief.style);
+            ui.push_id("import-style",|ui|self.field_imports.entry("style".into()).or_default().ui(ui,&mut p.brief.style,&p.dir));
             if let Some(scene) = p.current_scene() {
                 let id = scene.id.clone();
                 let mut locked = p.brief.locked.contains(&id);
@@ -332,6 +337,7 @@ impl ProductionPanel {
                         ui.label(guide.2);
                         ui.label("Дополнение автора для этого проекта");
                         crate::widgets::manuscript_field(ui,guide.0,p.brief.instructions.entry(guide.0.to_string()).or_default(),3,"");
+                        self.field_imports.entry(format!("guide-{}",guide.0)).or_default().ui(ui,p.brief.instructions.entry(guide.0.into()).or_default(),&p.dir);
                     });
                 }
             });

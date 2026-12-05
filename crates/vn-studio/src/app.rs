@@ -90,6 +90,8 @@ pub struct Project {
     pub release: Option<(String, UpdateKind)>,
     /// Раздел, в который попадают перетащенные в окно изображения.
     pub import_kind: AssetKind,
+    steam_app: String,
+    steam_depot: String,
     changed_at: Option<f64>,
     backed_up: bool,
 }
@@ -134,6 +136,7 @@ impl Project {
             lan: None,
             release: None,
             import_kind: AssetKind::Background,
+            steam_app:String::new(), steam_depot:String::new(),
             changed_at: None,
             backed_up: false,
         })
@@ -293,6 +296,7 @@ pub struct Studio {
 }
 
 enum Build {
+    Steam(Option<(u32,u32)>),
     Desktop,
     Web,
 }
@@ -354,6 +358,7 @@ impl Studio {
             return;
         }
         let result = match what {
+            Build::Steam(ids) => update::program_dir().and_then(|d|vn_store::export::export_steam(&p.dir,&p.story,&d.join(if cfg!(windows){"vn-player.exe"}else{"vn-player"}),ids)).map(|path|Built{message:"Сборка Steam готова. Исполняемый файл находится в content, инструкция — в STEAM.txt.".into(),path,web:false}),
             Build::Desktop => update::program_dir().and_then(|d| vn_store::export::export_desktop(&p.dir, &p.story, &d.join(if cfg!(windows) { "vn-player.exe" } else { "vn-player" }))).map(|path| Built { message: "Игра собрана. Эту папку можно копировать на любой компьютер — редактор для запуска не нужен.".into(), path, web: false }),
             Build::Web => vn_store::export::export_web(&p.dir, &p.story).map(|path| Built { message: "Веб-игра готова. Сохраните ZIP для загрузки на itch.io или распакуйте его на веб-хостинге. Игроки смогут открыть игру по ссылке с телефона или компьютера.".into(), path, web: true }),
         };
@@ -456,6 +461,18 @@ impl Studio {
                     build = Some(Build::Desktop);
                     ui.close();
                 }
+                ui.menu_button("Сборка для Steam", |ui|{
+                    ui.label(if cfg!(windows){"Платформа: Windows"}else{"Платформа: Linux"});
+                    ui.label("Для SteamPipe заполните оба ID. Для запуска через Steam можно оставить оба поля пустыми.");
+                    ui.add(egui::TextEdit::singleline(&mut p.steam_app).hint_text("App ID"));
+                    ui.add(egui::TextEdit::singleline(&mut p.steam_depot).hint_text("Depot ID"));
+                    let ids=if p.steam_app.trim().is_empty() && p.steam_depot.trim().is_empty(){Some(None)}else{
+                        p.steam_app.trim().parse::<u32>().ok().zip(p.steam_depot.trim().parse::<u32>().ok()).filter(|(a,d)|*a>0 && *d>0).map(Some)
+                    };
+                    if let Some(ids)=ids{
+                        if ui.button("Подготовить сборку Steam").clicked(){build=Some(Build::Steam(ids));ui.close();}
+                    } else {ui.label("Введите два положительных числовых ID.");}
+                });
                 if ui.button("Веб-игра для телефона и компьютера (.zip)").clicked() {
                     build = Some(Build::Web);
                     ui.close();
@@ -706,7 +723,7 @@ impl Studio {
             ui.separator();
             match p.tab {
                 Tab::Stage => {
-                    crate::elements::button(ui, p, crate::elements::Kind::Scene);
+                    ui.horizontal_wrapped(|ui|{crate::elements::button(ui, p, crate::elements::Kind::Scene); crate::stage_import::ui(ui,p);});
                     egui::Panel::bottom("props").resizable(true).default_size(240.0).min_size(200.0).show(ui, |ui| props::ui(ui, p));
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| stage::ui(ui, p));
                 }
