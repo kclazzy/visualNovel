@@ -134,16 +134,12 @@ impl RoutePanel {
                     .clicked()
                 {
                     let cloud = providers();
-                    let payload = format!(
-                        "{}\nОписание: {}\nПлан: {}\nМатериалы: {:?}\nПоследний отчёт автора: {}",
-                        p.story.meta.name,
-                        p.story.meta.description,
-                        p.brief.plan,
-                        production::readiness(&p.story, &p.files),
-                        p.brief.audit
-                    );
-                    let prompt = crate::instructions::RELEASE.prompt(&p.brief, &payload);
+                    let (dir, story, brief) = (p.dir.clone(), p.story.clone(), p.brief.clone());
                     self.launch(p, move || {
+                        let report = crate::release_report::Report::inspect(&dir, &story, &brief);
+                        let payload = format!("{}\nОписание: {}\nПлан: {}\n{}\nПоследний отчёт автора: {}",
+                            story.meta.name, story.meta.description, brief.plan, report.text, brief.audit);
+                        let prompt = crate::instructions::RELEASE.prompt(&brief, &payload);
                         cloud
                             .text("Ты выпускающий редактор визуальной новеллы.", &prompt)
                             .map(ResultData::Info)
@@ -216,24 +212,18 @@ impl RoutePanel {
                 }
                 self.baseline = Some((p.story.clone(), p.brief.clone()));
             }
-            let paths: Vec<Route> = self
-                .selected
-                .iter()
-                .filter_map(|i| {
-                    self.routes.paths.get(*i).cloned().map(|mut r| {
-                        if !self.notes[*i].trim().is_empty() && p.brief.route_facts.get(&r.key) != Some(&self.notes[*i]) {
-                            r.transcript.push(("author".into(), self.notes[*i].clone()));
-                        }
-                        r
-                    })
-                })
-                .collect();
+            let mut selected_brief = p.brief.clone();
+            let paths: Vec<Route> = self.selected.iter().filter_map(|i| {
+                let route = self.routes.paths.get(*i)?;
+                selected_brief.route_facts.insert(route.key.clone(), self.notes[*i].clone());
+                Some(route.clone())
+            }).collect();
             let enabled = !busy && !paths.is_empty();
             if ui
                 .add_enabled(enabled, egui::Button::new("Проверить логику выбранных маршрутов"))
                 .clicked()
             {
-                let (paths, b, cloud) = (paths.clone(), p.brief.clone(), providers());
+                let (paths, b, cloud) = (paths.clone(), selected_brief.clone(), providers());
                 self.launch(p, move || routes::audit(&paths, &b, &cloud).map(ResultData::Audit));
             }
             if ui
@@ -241,7 +231,7 @@ impl RoutePanel {
                 .clicked()
             {
                 if let Some(parent) = rfd::FileDialog::new().pick_folder() {
-                    let (s, b, cloud) = (p.story.clone(), p.brief.clone(), providers());
+                    let (s, b, cloud) = (p.story.clone(), selected_brief, providers());
                     self.launch(p, move || {
                         let (next, brief) = routes::sequel(&s, &paths, &b, &cloud)?;
                         Ok(ResultData::Chapter(next, brief, parent))
@@ -253,10 +243,23 @@ impl RoutePanel {
                     ui.label(&p.brief.audit);
                 });
             }
-            for canon in &p.brief.canon {
-                ui.collapsing(canon.lines().next().unwrap_or("Канон"), |ui| {
-                    ui.label(canon);
-                });
+            for index in 0..p.brief.canon.len() {
+                let title = p.brief.canon[index].lines().next().unwrap_or("Канон").to_owned();
+                ui.push_id((&p.story.meta.id, index), |ui| egui::CollapsingHeader::new(title).id_salt("canon").show(ui, |ui| {
+                    let id = ui.make_persistent_id("canon-edit");
+                    let mut edited = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| p.brief.canon[index].clone());
+                    if ui.add(egui::TextEdit::multiline(&mut edited).desired_rows(5)).changed() {
+                        ui.data_mut(|d| d.insert_temp(id, edited.clone()));
+                    }
+                    if ui.add_enabled(!edited.trim().is_empty() && edited != p.brief.canon[index], egui::Button::new("Сохранить досье маршрута")).clicked() {
+                        let mut updated = p.brief.clone();
+                        updated.canon[index] = edited;
+                        match vn_store::fsutil::write_json(&p.dir.join(production::BRIEF), &updated) {
+                            Ok(()) => { p.brief = updated; ui.data_mut(|d| d.remove::<String>(id)); }
+                            Err(e) => self.message = e.to_string(),
+                        }
+                    }
+                }));
             }
         });
         if let Some(path) = &self.ready {
@@ -270,5 +273,34 @@ impl RoutePanel {
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn author_corrects_the_selected_dossier_without_changing_the_other_ending() {
+        let tmp = tempfile::tempdir().unwrap();
+        vn_store::project::create(tmp.path(), "Порт").unwrap();
+        let mut p = Project::open(tmp.path()).unwrap();
+        p.brief.canon = vec!["Лес\nКлюч найден.".into(), "Берег\nКлюч потерян.".into()];
+        let mut h = Harness::builder().with_size(egui::vec2(1200.,900.)).with_accessibility_check(false)
+            .build_ui_state(|ui, (panel, p): &mut (RoutePanel,Project)| panel.ui(ui, p, || unreachable!()), (RoutePanel::default(),p));
+        h.get_by_label("Сюжетный аудит и вторая часть").click();
+        h.run();
+        h.get_by_label("Лес").click();
+        h.run();
+        let field = h.get_by_value("Лес\nКлюч найден.");
+        field.click();
+        field.type_text(" У Веры.");
+        h.run();
+        h.get_by_label("Сохранить досье маршрута").click();
+        h.run();
+        let saved = production::load_brief(tmp.path()).unwrap();
+        assert!(saved.canon[0].contains("У Веры."));
+        assert_eq!(saved.canon[1], "Берег\nКлюч потерян.");
     }
 }

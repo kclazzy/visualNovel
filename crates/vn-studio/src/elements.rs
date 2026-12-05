@@ -121,7 +121,7 @@ impl Editor {
             .unwrap_or_else(|| production::route_context(&p.story, sc, &p.brief));
         json!({"задача":self.kind.label(),"пожелание":self.wish,"сцена":sc,"позиция":self.anchor,"предыстория":history,
         "персонажи":p.story.characters,"выбранный_персонаж":self.actor,"референс":self.reference,"условие_показа":self.condition,
-        "переменные":p.story.variables,"стиль":p.brief.style,"канон":p.brief.canon,"факты":p.brief.facts}).to_string()
+        "переменные":p.story.variables,"стиль":p.brief.style,"канон":crate::routes::scene_canon(&p.brief, &sc.id),"факты":p.brief.facts}).to_string()
     }
 
     fn start(&mut self, work: impl FnOnce() -> Answer + Send + 'static) {

@@ -25,6 +25,8 @@ pub struct Brief {
     pub media: MediaConfig,
     pub audit: String,
     pub canon: Vec<String>,
+    /// Индекс досье первой части для сцен конкретного продолжения.
+    pub canon_scenes: std::collections::BTreeMap<SceneId, usize>,
     pub source: String,
     pub facts: String,
     pub plan: String,
@@ -926,6 +928,10 @@ pub fn route_context(story: &Story, scene: &Scene, brief: &Brief) -> String {
         }
     }
     let mut context=format!("План автора:\n{}\nЗакреплённые факты и дословные цитаты:\n{}\nПредшествующие сцены. Учитывай факты только на том пути, где они произошли.\n",brief.plan,brief.facts);
+    if let Some(canon) = crate::routes::scene_canon(brief, &scene.id) {
+        context.push_str(canon);
+        context.push('\n');
+    }
     for sc in story.scenes.iter().filter(|s| ancestors.contains(&s.id)) {
         context.push_str(&format!("\n{} [{}]. {}\n", sc.name, sc.id, sc.description));
         for event in &sc.events {

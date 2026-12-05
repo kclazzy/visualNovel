@@ -143,7 +143,7 @@ fn sequel_and_editor_get_only_the_selected_timeline_and_stage_instructions() {
     use vn_core::draft;
     use vn_studio::{instructions, routes};
     let mut s = Story::new("Два исхода");
-    let input = r#"{"scenes":[{"key":"a","name":"Выбор","choices":[{"text":"Верить","goto":"b"},{"text":"Уйти","goto":"c"}]},{"key":"b","name":"Лес","lines":[{"text":"Секрет леса"}],"ending":"Лес"},{"key":"c","name":"Море","lines":[{"text":"Секрет моря"}],"ending":"Море"}]}"#;
+    let input = r#"{"variables":[{"name":"долг","initial":1}],"scenes":[{"key":"a","name":"Выбор","choices":[{"text":"Верить","goto":"b","effects":[{"var":"долг","value":0}]},{"text":"Уйти","goto":"c"}]},{"key":"b","name":"Лес","lines":[{"text":"Секрет леса"}],"ending":"Лес"},{"key":"c","name":"Море","lines":[{"text":"Секрет моря"}],"ending":"Море"}]}"#;
     draft::apply_draft(&mut s, &draft::parse_draft(input).unwrap());
     let paths = routes::explore(&s, None).unwrap().paths;
     assert_eq!(paths.len(), 2);
@@ -173,12 +173,36 @@ fn sequel_and_editor_get_only_the_selected_timeline_and_stage_instructions() {
         assert!(prompts.iter().all(|p| p.contains("Проверь долг Алисы")));
     }
     let (part, brief) = routes::sequel(&s, &paths, &b, &cloud).unwrap();
+    for route in routes::explore(&part,None).unwrap().paths {
+        let state = routes::dossier(&route, &brief);
+        let forest = route.choices.iter().any(|label| label.contains("Лес"));
+        assert_eq!(state.contains("Секрет леса"), forest);
+        assert_eq!(state.contains("Секрет моря"), !forest);
+        assert_eq!(route.vars["долг"], Value::Int(if forest { 0 } else { 1 }));
+        let mut rt = vn_core::runtime::Runtime::new(part.clone());
+        assert!(rt.choose(&route.decisions[0]));
+        let resumed = routes::explore(&part, Some(&rt.save(1))).unwrap();
+        assert_eq!(resumed.paths.len(), 1);
+        assert_eq!(resumed.paths[0].transcript.iter().filter(|(_, s)| s.contains("Дальше")).count(), 1);
+        assert_eq!(routes::dossier(&resumed.paths[0], &brief).contains("Секрет леса"), forest);
+        let scene = part.scene(&route.end_scene).unwrap();
+        let context = route_context(&part, scene, &brief);
+        assert_eq!(context.contains("Секрет леса"), forest);
+        assert_eq!(context.contains("Секрет моря"), !forest);
+    }
     assert_ne!(part.meta.id, s.meta.id);
     assert_eq!(brief.canon.len(), 2);
     assert_eq!(routes::explore(&part, None).unwrap().paths.len(), 2);
     let tmp = tempfile::tempdir().unwrap();
     let created = routes::write_sequel(tmp.path(), tmp.path(), &part, &brief).unwrap();
     assert_eq!(vn_store::project::load(&created).unwrap().story, part);
+    let mut legacy = brief.clone();
+    legacy.canon_scenes.clear();
+    legacy.plan = paths.iter().map(|r| format!("{}\nСводка\n\n", r.label())).collect();
+    vn_store::fsutil::write_json(&created.join(BRIEF), &legacy).unwrap();
+    let reopened = vn_studio::app::Project::open(&created).unwrap();
+    assert!(reopened.brief.plan.is_empty());
+    assert_eq!(reopened.brief.canon_scenes, brief.canon_scenes);
     assert_eq!(instructions::ALL.len(), 13);
 }
 

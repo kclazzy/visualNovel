@@ -306,6 +306,8 @@ pub fn built_window(ctx: &egui::Context, p: &mut Project) {
             if ui.button("Открыть папку").clicked() {
                 widgets::reveal(if b.path.is_dir() { &b.path } else { b.path.parent().unwrap_or(&b.path) });
             }
+            let report = p.dir.join(crate::release_report::FILE);
+            if report.is_file() && ui.button("Открыть отчёт").clicked() { widgets::reveal(&report); }
             if b.web && ui.button("Сохранить ZIP игры…").clicked() {
                 let archive = b.path.with_file_name(format!("{}.zip", b.path.file_name().unwrap_or_default().to_string_lossy()));
                 let name = archive.file_name().unwrap_or_default().to_string_lossy();

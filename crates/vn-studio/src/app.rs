@@ -107,9 +107,11 @@ impl Project {
             story_try_on.entry(item.slot.clone()).or_insert_with(|| item.id.clone());
         }
         let confirm = project::read_autosave(dir).filter(|s| *s != story).map(|s| Confirm::Autosave(Box::new(s)));
+        let mut brief = crate::production::load_brief(dir)?;
+        crate::routes::restore_canon_links(&story, &mut brief);
         Ok(Project {
             element: None,
-            brief: crate::production::load_brief(dir)?,
+            brief,
             dir: dir.to_path_buf(),
             scene: story.meta.start_scene.clone().or_else(|| story.scenes.first().map(|s| s.id.clone())),
             event: None,
@@ -371,14 +373,15 @@ impl Studio {
 
     fn release_update(&mut self, version: &str, kind: UpdateKind) {
         let Some(p) = &mut self.project else { return };
-        if !p.check() {
-            p.status = "Выпуск остановлен: исправьте ошибки".into();
-            return;
+        let mut candidate = p.story.clone();
+        if kind != UpdateKind::Assets { ops::bump_release(&mut candidate, version); }
+        let report = crate::release_report::Report::inspect(&p.dir, &candidate, &p.brief);
+        if let Err(e) = report.save(&p.dir) { self.error = Some(e); return; }
+        // Пакет замены файлов не меняет сценарий уже установленной игры.
+        if (kind != UpdateKind::Assets && !report.errors.is_empty()) || !p.check() {
+            p.status = format!("Выпуск остановлен. {}", report.errors.join("\n")); return;
         }
-        if kind != UpdateKind::Assets {
-            // Пакет ресурсов сценарий не меняет, поэтому и номер выпуска остаётся прежним.
-            ops::bump_release(&mut p.story, version);
-        }
+        p.story = candidate;
         let result = p.save().and_then(|()| vn_store::export::export_update(&p.dir, &p.story, kind));
         match result {
             Ok(path) => p.built = Some(Built { message: format!("Обновление готово ({}, выпуск {}). Игроку достаточно положить этот файл в папку игры и запустить её — сохранения останутся.", kind.title(), p.story.meta.story_version), path, web: false }),

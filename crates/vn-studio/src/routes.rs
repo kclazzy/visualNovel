@@ -16,6 +16,8 @@ pub struct Route {
     pub decisions: Vec<OptionId>,
     pub choices: Vec<String>,
     pub transcript: Vec<(SceneId, String)>,
+    #[serde(default)]
+    pub visited: std::collections::BTreeSet<SceneId>,
     pub vars: Vars,
     pub inventory: Vec<ItemId>,
     pub outfit: std::collections::BTreeMap<SlotId, ItemId>,
@@ -57,6 +59,40 @@ pub fn migrate_facts(brief: &mut Brief) {
     }
 }
 
+/// В старых продолжениях входы подписаны так же, как сохранённые досье.
+pub(crate) fn restore_canon_links(story: &Story, brief: &mut Brief) {
+    if brief.canon.is_empty() || !brief.canon_scenes.is_empty() { return; }
+    let Some(start) = story.meta.start_scene.as_ref().and_then(|id| story.scene(id)) else { return };
+    let entries: Vec<_> = match start.events.first().map(|e| &e.kind) {
+        Some(EventKind::Goto { scene }) if brief.canon.len() == 1 => vec![(scene, 0)],
+        Some(EventKind::Choice { options, .. }) => options.iter().filter_map(|o| {
+            let mut matching = brief.canon.iter().enumerate().filter(|(_, s)| s.lines().next() == Some(&o.text));
+            let (index, _) = matching.next()?;
+            if matching.next().is_some() { return None; }
+            Some((o.goto.as_ref()?, index))
+        }).collect(),
+        _ => return,
+    };
+    if entries.len() != brief.canon.len() { return; }
+    let mut groups = std::collections::BTreeMap::<_,std::collections::BTreeSet<_>>::new();
+    for (scene, index) in entries {
+        for id in vn_core::analysis::reachable(story, scene) {
+            groups.entry(id).or_default().insert(index);
+        }
+    }
+    for (id, owners) in groups {
+        if owners.len() == 1 { brief.canon_scenes.insert(id, *owners.first().unwrap()); }
+    }
+    // Старый генератор складывал сводки всех альтернатив в общий план.
+    let mut generated = String::new();
+    for entry in &brief.canon {
+        let Some((_, json)) = entry.split_once("\n{\"key\":") else { return };
+        let Some((_, summary)) = json.split_once('\n') else { return };
+        generated.push_str(&format!("{}\n{summary}\n\n", entry.lines().next().unwrap_or("")));
+    }
+    if brief.plan == generated { brief.plan.clear(); }
+}
+
 /// Повторяем выборы до входа в нужную сцену. Более поздние реплики и выборы в контекст не попадают.
 pub fn history_at(story: &Story, route: &Route, target: &SceneId, brief: &Brief) -> Option<String> {
     history_at_event(story,route,target,None,brief)
@@ -65,15 +101,17 @@ pub fn history_at(story: &Story, route: &Route, target: &SceneId, brief: &Brief)
 pub(crate) fn history_at_event(story: &Story, route: &Route, target: &SceneId, event: Option<&EventId>, brief: &Brief) -> Option<String> {
     let mut rt = Runtime::new(story.clone());
     let mut decisions = route.decisions.iter();
+    let mut canon = None;
     for _ in 0..10_000 {
+        canon = scene_canon(brief, &rt.state.scene).or(canon);
         if &rt.state.scene == target && event.is_none_or(|id|rt.state.event.as_ref()==Some(id)) {
             let endpoint = if target == &route.end_scene {
                 brief.route_facts.get(&route.key)
             } else {
                 None
             };
-            return Some(format!("Общие факты: {}\nПлан: {}\nСостояние при входе: {}\nФакты автора о финале этого пути (могут относиться к более поздним событиям): {}",
-                brief.facts, brief.plan, serde_json::to_string(&(&rt.state.backlog,&rt.state.choices,&rt.state.vars,&rt.state.unlocked,&rt.state.outfit)).ok()?, endpoint.map(String::as_str).unwrap_or("")));
+            return Some(format!("Канон предыдущей части: {}\nОбщие факты: {}\nПлан: {}\nСостояние при входе: {}\nФакты автора о финале этого пути (могут относиться к более поздним событиям): {}",
+                canon.unwrap_or(""), brief.facts, brief.plan, serde_json::to_string(&(&rt.state.backlog,&rt.state.choices,&rt.state.vars,&rt.state.unlocked,&rt.state.outfit)).ok()?, endpoint.map(String::as_str).unwrap_or("")));
         }
         match rt.pending() {
             Pending::Ended(_) | Pending::Error(_) => return None,
@@ -128,9 +166,22 @@ pub(crate) fn observe(story:&Story, save:Option<&SaveFile>, mut frame:impl FnMut
         };
         let mut cursor = 0;
         let mut transcript = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        for record in &rt.state.choices {
+            visited.insert(record.scene.clone());
+            let event = story.scene(&record.scene).and_then(|s| s.events.iter().find(|e| e.id == record.event));
+            if let Some(EventKind::Choice { options, .. }) = event.map(|e| &e.kind) {
+                if let Some(target) = options.iter().find(|o| o.id == record.option).and_then(|o| o.goto.clone()) {
+                    visited.insert(target);
+                }
+            }
+        }
         // Старое сохранение не содержит ID сцены у строк журнала. Оставляем этот контекст явно помеченным.
         if save.is_some() {
-            for line in &rt.state.backlog {
+            let already_visible = matches!(rt.pending(), Pending::Text) && rt.state.backlog.last().is_some_and(|last|
+                matches!(rt.current_event().map(|e| &e.kind), Some(EventKind::Say { text, .. }) if last.text == vn_core::view::plain_text(text, &rt.state.vars)));
+            let previous = rt.state.backlog.len() - usize::from(already_visible);
+            for line in &rt.state.backlog[..previous] {
                 transcript.push((SceneId::from("save-log"), format!("{}: {}", line.speaker, line.text)))
             }
         }
@@ -149,6 +200,7 @@ pub(crate) fn observe(story:&Story, save:Option<&SaveFile>, mut frame:impl FnMut
             if cursor == script.len() { frame(&rt, steps); }
             steps += 1;
             budget -= 1;
+            visited.insert(rt.state.scene.clone());
             match rt.pending() {
                 Pending::Ended(end) => {
                     result.paths.push(Route {
@@ -159,6 +211,7 @@ pub(crate) fn observe(story:&Story, save:Option<&SaveFile>, mut frame:impl FnMut
                         ending: end.clone(),
                         choices: rt.state.choices.iter().map(|o| o.text.clone()).collect(),
                         transcript,
+                        visited,
                         vars: rt.state.vars,
                         inventory: rt.state.unlocked.into_iter().collect(),
                         outfit: rt.state.outfit,
@@ -196,7 +249,7 @@ pub(crate) fn observe(story:&Story, save:Option<&SaveFile>, mut frame:impl FnMut
                             .as_ref()
                             .and_then(|id| story.character(id))
                             .map_or("Автор", |c| c.name.as_str());
-                        transcript.push((rt.state.scene.clone(), format!("{who}: {text}")));
+                        transcript.push((rt.state.scene.clone(), format!("{who}: {}", vn_core::view::plain_text(text, &rt.state.vars))));
                     }
                     rt.advance();
                 }
@@ -209,9 +262,20 @@ pub(crate) fn observe(story:&Story, save:Option<&SaveFile>, mut frame:impl FnMut
     Ok(result)
 }
 
+pub(crate) fn scene_canon<'a>(brief: &'a Brief, scene: &SceneId) -> Option<&'a str> {
+    brief.canon_scenes.get(scene).and_then(|index| brief.canon.get(*index)).map(String::as_str)
+}
+
+fn inherited_canon(brief: &Brief, route: &Route) -> String {
+    let ids: std::collections::BTreeSet<_> = route.visited.iter().chain([&route.end_scene])
+        .filter_map(|scene| brief.canon_scenes.get(scene)).collect();
+    ids.into_iter().filter_map(|index| brief.canon.get(*index)).map(String::as_str).collect::<Vec<_>>().join("\n")
+}
+
 pub fn dossier(route: &Route, brief: &Brief) -> String {
     format!(
-        "Факты этого маршрута: {}\nОбщие факты автора: {}\nПройденный маршрут и финальное состояние:\n{}",
+        "Канон предыдущей части для этого пути:\n{}\nФакты этого маршрута: {}\nОбщие факты автора: {}\nПройденный маршрут и финальное состояние:\n{}",
+        inherited_canon(brief, route),
         brief.route_facts.get(&route.key).map(String::as_str).unwrap_or(""),
         brief.facts,
         serde_json::to_string(route).expect("route serializes")
@@ -240,6 +304,10 @@ pub fn sequel(original: &Story, routes: &[Route], brief: &Brief, cloud: &impl Cl
     next.characters = original.characters.clone();
     next.variables = original.variables.clone();
     next.wardrobe = original.wardrobe.clone();
+    next.meta.text.clone_from(&original.meta.text);
+    next.meta.author.clone_from(&original.meta.author);
+    next.meta.resolution = original.meta.resolution;
+    next.meta.fullscreen = original.meta.fullscreen;
     let start = next.scenes[0].id.clone();
     // Сохраняем старт при добавлении первой арки.
     next.scenes[0]
@@ -289,9 +357,13 @@ pub fn sequel(original: &Story, routes: &[Route], brief: &Brief, cloud: &impl Cl
         }
         entry.events.push(Event::new(EventKind::Goto { scene: added[0].clone() }));
         options.push(ChoiceOption::new(&route.label(), Some(entry.id.clone())));
+        let canon_index = notes.canon.len();
+        for id in added.iter().chain([&entry.id]) {
+            notes.canon_scenes.insert(id.clone(), canon_index);
+        }
         next.scenes.push(entry);
-        notes.canon.push(format!("{}\n{state}\n{summary}", route.label()));
-        notes.plan.push_str(&format!("{}\n{summary}\n\n", route.label()));
+        notes.canon.push(format!("{}\nИсточник: {} · {} · {}\n{state}\n{summary}", route.label(), original.meta.name, original.meta.version, original.meta.id));
+
     }
     next.scene_mut(&start).unwrap().events[0].kind = if options.len() == 1 {
         EventKind::Goto {
