@@ -453,7 +453,7 @@ impl ProductionPanel {
                     .clicked()
                 {
                     let archive = (|| -> Result<(PathBuf,String), String> {
-                        let report = production::verify(&p.dir, &p.story)?;
+                        let report = crate::release_report::Report::preflight(&p.dir, &p.story, &p.brief)?;
                         p.save()?;
                         let build = vn_store::export::export_web(&p.dir, &p.story)?;
                         let mut name = build.into_os_string();

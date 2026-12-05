@@ -97,9 +97,12 @@ fn check_finds_broken_link_and_blocks_the_build() {
 fn phone_build_and_story_update_are_produced_from_the_menu() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = with_project(tmp.path(), NewKind::Demo);
+    h.state_mut().project.as_mut().unwrap().brief.source = "Вернуть колокол на маяк.".into();
     click(&mut h, "Собрать");
     click(&mut h, "Веб-игра для телефона и компьютера (.zip)");
     let built = h.state().project.as_ref().unwrap().built.as_ref().expect("сборка выполнена").path.clone();
+    let report = std::fs::read_to_string(tmp.path().join("novel/production/release-report.txt")).unwrap();
+    assert!(report.contains("Вернуть колокол на маяк.") && report.contains("Прохождений до финала"));
     for file in ["index.html", "player.js", "runtime.js", "story.json", "manifest.webmanifest", "sw.js"] {
         assert!(built.join(file).is_file(), "нет {file}");
     }

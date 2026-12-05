@@ -29,3 +29,5 @@ pub mod references;
 
 pub mod frames;
 mod stage_import;
+
+mod release_report;

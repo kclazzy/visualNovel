@@ -47,6 +47,18 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 pub fn inspect(story: &Story, files: &BTreeSet<String>) -> Report {
+    let (mut report, result) = inspect_routes(story, files);
+    match result {
+        Ok(routes) => {
+            report.notes.extend(routes.notes);
+            report.notes.extend(routes.failures);
+        }
+        Err(e) => report.notes.push(e),
+    }
+    report
+}
+
+pub(crate) fn inspect_routes(story: &Story, files: &BTreeSet<String>) -> (Report, Result<crate::routes::Routes,String>) {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     let mut overflow = false;
@@ -93,17 +105,10 @@ pub fn inspect(story: &Story, files: &BTreeSet<String>) -> Report {
             image: image.clone(),
         });
     });
-    match result {
-        Ok(routes) => {
-            report.notes.extend(routes.notes);
-            report.notes.extend(routes.failures);
-        }
-        Err(e) => report.notes.push(e),
-    }
     if overflow {
         report
             .notes
             .push("Показаны первые 256 проблемных кадров.".into());
     }
-    report
+    (report, result)
 }

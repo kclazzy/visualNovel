@@ -300,7 +300,7 @@ pub fn built_window(ctx: &egui::Context, p: &mut Project) {
     let mut close = false;
     let mut serve = false;
     modal(ctx, "Готово", |ui| {
-        ui.label(&b.message);
+        egui::ScrollArea::vertical().id_salt("build-report").max_height(240.0).show(ui, |ui| ui.label(&b.message));
         ui.add(egui::Label::new(RichText::new(b.path.display().to_string()).monospace()).wrap());
         ui.horizontal(|ui| {
             if ui.button("Открыть папку").clicked() {

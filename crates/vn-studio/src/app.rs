@@ -346,17 +346,10 @@ impl Studio {
 
     fn build(&mut self, what: Build) {
         let Some(p) = &mut self.project else { return };
-        if let Some(scene) = p.story.scenes.iter().find(|scene| !scene.backgrounds.is_empty()) {
-            p.status = format!("В сцене «{}» остались задания на фоны. Откройте «Производство», снимите закрепление сцены, если оно включено, и запустите постановку.", scene.name);
-            return;
-        }
-        if !p.check() {
-            p.status = "Сборка остановлена: исправьте ошибки (красные строки в списке замечаний)".into();
-            return;
-        }
-        if p.issues.as_ref().is_some_and(|i| i.is_empty()) {
-            p.issues = None;
-        }
+        let report = match crate::release_report::Report::preflight(&p.dir, &p.story, &p.brief) {
+            Ok(text) => text,
+            Err(error) => { p.rescan(); p.check(); p.status = error; return; }
+        };
         if let Err(e) = p.save() {
             self.error = Some(e);
             return;
@@ -368,7 +361,6 @@ impl Studio {
         };
         match result {
             Ok(mut b) => {
-                let report = crate::routes::explore(&p.story, None).map(|r|r.summary(&p.story)).unwrap_or_else(|e| e);
                 b.message.push_str(&format!("\n\n{report}"));
                 p.lan = None;
                 p.built = Some(b);

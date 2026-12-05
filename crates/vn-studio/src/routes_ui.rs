@@ -17,6 +17,7 @@ enum ResultData {
     Audit(String),
     Chapter(Story, Brief, PathBuf),
     Info(String),
+    Release(crate::release_report::Report),
 }
 #[derive(Default)]
 pub struct RoutePanel {
@@ -56,6 +57,10 @@ impl RoutePanel {
         self.message = match result {
             Err(e) => e,
             Ok(ResultData::Info(s)) => s,
+            Ok(ResultData::Release(report)) => match report.save(&p.dir) {
+                Ok(()) => report.text,
+                Err(e) => e,
+            },
             Ok(ResultData::Paths(r)) => {
                 self.routes = r;
                 self.selected.clear();
@@ -100,9 +105,12 @@ impl RoutePanel {
                 for line in production::scene_resources(&p.story, &p.files) {
                     ui.label(line);
                 }
-                if ui.add_enabled(self.job.is_none(), egui::Button::new("Проверить файлы и прохождения")).clicked() {
-                    let (dir,story) = (p.dir.clone(),p.story.clone());
-                    self.launch(p,move || production::verify(&dir,&story).map(ResultData::Info));
+                if ui.add_enabled(self.job.is_none(), egui::Button::new("Сформировать отчёт перед выпуском")).clicked() {
+                    let (dir,story,brief) = (p.dir.clone(),p.story.clone(),p.brief.clone());
+                    self.launch(p, move || {
+                        let report = crate::release_report::Report::inspect(&dir, &story, &brief);
+                        Ok(ResultData::Release(report))
+                    });
                 }
                 if ui.add_enabled(self.job.is_none(),egui::Button::new("Испытать ИИ-аудитора · 2 запроса")).on_hover_text("Отправляет две короткие контрольные истории выбранной модели аудита. Облачный сервис может списать средства.").clicked() {
                     let cloud = providers();

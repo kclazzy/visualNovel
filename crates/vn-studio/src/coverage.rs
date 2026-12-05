@@ -87,6 +87,14 @@ impl Manuscript {
         book
     }
 
+    pub fn unlinked(&self, story: &vn_core::model::Story) -> Vec<String> {
+        let linked: BTreeSet<_> = story.scenes.iter().flat_map(|s| &s.source_ids).collect();
+        self.items.iter().filter(|item| !linked.contains(&item.id)).map(|item| {
+            let label = item.image.as_ref().map(|key| format!("Иллюстрация {}", &key[..8]));
+            [item.section.as_str(), label.as_deref().unwrap_or(&item.label)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" — ")
+        }).collect()
+    }
+
     pub fn ids_in<'a>(&'a self, part: &str) -> BTreeSet<&'a str> {
         let labels: BTreeSet<_> = part
             .lines()
