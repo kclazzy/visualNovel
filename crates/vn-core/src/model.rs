@@ -366,8 +366,18 @@ impl Event {
     }
 }
 
+/// Artwork still to be rendered in production. Completed images become ordinary events.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundCue {
+    pub prompt: String,
+    #[serde(default, deserialize_with="crate::cond::optional")]
+    pub when: Option<Cond>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub backgrounds: Vec<BackgroundCue>,
     pub id: SceneId,
     pub name: String,
     #[serde(default)]
@@ -380,7 +390,7 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(name: &str) -> Self {
-        Self { id: SceneId::new("sc"), name: name.to_string(), description: String::new(), chapter: None, events: vec![] }
+        Self { backgrounds: vec![], id: SceneId::new("sc"), name: name.to_string(), description: String::new(), chapter: None, events: vec![] }
     }
     pub fn event_index(&self, id: &EventId) -> Option<usize> {
         self.events.iter().position(|e| &e.id == id)

@@ -258,7 +258,7 @@ pub fn sequel(original: &Story, routes: &[Route], brief: &Brief, cloud: &impl Cl
         let summary=cloud.text("Составь сводку канона для второй части только по этому прохождению: кто жив, отношения, знания по персонажам, предметы, обещания. Укажи источники и неизвестное. Предложи арку следующей части.",&crate::instructions::CANON.prompt(brief,&state))?;
         let prompt=format!("Напиши следующую часть по канону этого единственного маршрута. Сохрани имена и последствия. Добавь выборы и финал.\n{state}\n{summary}");
         let draft = draft::parse_draft(&cloud.text(draft::SYSTEM_PROMPT, &crate::instructions::SEQUEL.prompt(brief, &prompt))?)?;
-        draft::validate_exits(&draft)?;
+        draft::validate_rules(&draft, &next)?;
         let added = draft::apply_draft(&mut next, &draft);
         let reachable = vn_core::analysis::reachable(&next, &added[0]);
         if !added.iter().all(|id| reachable.contains(id)) || vn_core::analysis::endings_from(&next, &added[0]).is_empty() {

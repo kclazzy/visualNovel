@@ -334,3 +334,62 @@ fn complete_production_ships_cast_background_music_fx_voice_and_interface() {
     }
     assert!(std::fs::read_to_string(web.join("index.html")).unwrap().contains("id=\"choices\""));
 }
+
+#[test]
+fn screenplay_consequences_survive_native_and_web_export() {
+    struct Lighthouse;
+    impl Cloud for Lighthouse {
+        fn text(&self, system: &str, _: &str) -> Result<String, String> {
+            Ok(if system==vn_core::draft::SYSTEM_PROMPT {
+                r#"{"variables":[{"name":"свет","initial":false}],"scenes":[{"key":"start","name":"Маяк","choices":[{"text":"Оставить тёмным","goto":"bay"},{"text":"Зажечь","goto":"bay","effects":[{"var":"свет","value":true}]}]},{"key":"bay","name":"Гавань","backgrounds":[{"prompt":"Тёмная гавань"},{"prompt":"Гавань под лучом маяка","when":"свет == true"}],"lines":[{"text":"Берег."}],"ending":"Утро"}]}"#
+            }else if system==DIRECTOR {r#"{"background":"Маяк","pause":0,"expression":""}"#}else{"План маяка"}.into())
+        }
+        fn asset(&self, kind: Media, prompt: &str) -> Result<Vec<u8>, String> {
+            Ok(
+                if kind == Media::Background && prompt.contains("под лучом") {
+                    include_bytes!("../../vn-store/tests/media/red.png").to_vec()
+                } else {
+                    fixture(kind)
+                },
+            )
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let story = vn_store::project::create(dir, "Маяк").unwrap();
+    let brief = Brief {
+        source: "Если Вера зажгла маяк, позже показать освещённую гавань.".into(),
+        ..Default::default()
+    };
+    let story = produce(dir, story, &brief, "test", &Lighthouse, &mut |_| {}).unwrap();
+    let player = dir.join("player");
+    std::fs::write(&player, "fixture").unwrap();
+    let native = vn_store::export::export_desktop(dir, &story, &player).unwrap();
+    let pack = vn_store::pack::Pack::open(
+        std::fs::read(native.join(vn_store::export::PACK_FILE)).unwrap(),
+    )
+    .unwrap();
+    use vn_core::runtime::Runtime;
+    for lit in [false, true] {
+        let mut rt = Runtime::new(pack.story.clone());
+        let id = rt.options()[lit as usize].id.clone();
+        assert!(rt.choose(&id));
+        let rt = Runtime::restore(pack.story.clone(), rt.save(1)).unwrap().0;
+        assert_eq!(rt.state.vars.get("свет"), Some(&Value::Bool(lit)));
+        let image = rt.state.stage.background.as_ref().unwrap();
+        assert_eq!(
+            pack.asset(image).unwrap() == include_bytes!("../../vn-store/tests/media/red.png"),
+            lit
+        );
+    }
+    let web = vn_store::export::export_web(dir, &story).unwrap();
+    let check = r#"const assert=require('node:assert/strict'),fs=require('fs'),{Runtime}=require('./runtime.js'),story=require('./story.json');
+        const pics=[]; for(const lit of [false,true]){let rt=Runtime.start(story);assert(rt.choose(rt.options()[Number(lit)].id));rt=Runtime.restore(story,rt.save(1)).rt;
+        assert.equal(rt.state.vars['свет'],lit); pics.push(fs.readFileSync(rt.state.stage.background));} assert(!pics[0].equals(pics[1]));"#;
+    assert!(std::process::Command::new("node")
+        .args(["-e", check])
+        .current_dir(web)
+        .status()
+        .unwrap()
+        .success());
+}

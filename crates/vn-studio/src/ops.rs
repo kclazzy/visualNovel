@@ -233,6 +233,11 @@ fn rename_in_cond(cond: &mut vn_core::cond::Cond, old: &str, new: &str) {
 pub fn rename_var(story: &mut Story, old: &str, new: &str) -> usize {
     let (from, to) = (format!("{{{old}}}"), format!("{{{new}}}"));
     let mut touched = 0;
+    for cue in story.scenes.iter_mut().flat_map(|scene| &mut scene.backgrounds) {
+        if let Some(condition) = &mut cue.when {
+            rename_in_cond(condition, old, new);
+        }
+    }
     for e in story.scenes.iter_mut().flat_map(|s| &mut s.events) {
         let previous_condition = e.background_when.clone();
         if let Some(c) = &mut e.background_when { rename_in_cond(c, old, new); }

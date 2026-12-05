@@ -6,7 +6,7 @@ use crate::draw;
 use egui::{vec2, Align, Color32, CornerRadius, FontId, Key, Layout, Rect, RichText, Sense, Ui, UiBuilder};
 use std::sync::Arc;
 use vn_core::model::TextSettings;
-use vn_core::model::{SceneId, SlotId, Story};
+use vn_core::model::{EventKind, SceneId, SlotId, Story};
 use vn_core::runtime::Runtime;
 use vn_core::save::Restored;
 use vn_core::view::{Prompt, Sprite, View};
@@ -754,6 +754,31 @@ impl GameView {
         ui.label(format!("Событие: {}", st.event.as_ref().map(|e| e.as_str()).unwrap_or("—")));
         if let Some(e) = rt.current_event() {
             ui.label(format!("Тип: {}", e.kind.title()));
+        }
+        if let Some(choice) = st.choices.last() {
+            ui.label(format!("Последний выбор: {}", choice.text));
+            let original = rt.story.scene(&choice.scene)
+                .and_then(|scene| scene.events.iter().find(|event| event.id == choice.event));
+            if let Some(EventKind::Choice { options, .. }) = original.map(|event| &event.kind) {
+                if let Some(option) = options.iter().find(|option| option.id == choice.option) {
+                    for effect in &option.effects {
+                        use vn_core::model::VarAction;
+                        let action = match effect.action { VarAction::Set => "=", VarAction::Add => "+=", VarAction::Sub => "-=" };
+                        ui.label(format!("Эффект выбора: {} {action} {}", effect.var, effect.value));
+                    }
+                }
+            }
+        }
+        if let Some(image) = &st.stage.background {
+            ui.label(format!("Фон на экране: {image}"));
+            if let Some(scene) = rt.story.scene(&st.scene) {
+                let mut matching = scene.events.iter().filter(|e| matches!(&e.kind, EventKind::Background { image: path, .. } if path == image));
+                if let (Some(event), None) = (matching.next(), matching.next()) {
+                    if let Some(condition) = &event.background_when {
+                        ui.label(format!("Условие этого фона в сцене: {condition}"));
+                    }
+                }
+            }
         }
         ui.label(format!("Музыка: {}", self.audio.current_track().unwrap_or("—")));
         if let Some(Prompt::Error { message }) = self.view.as_ref().map(|v| &v.prompt) {

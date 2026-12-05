@@ -88,6 +88,10 @@ impl AiPanel {
                 p.select(Some(scene), None);
             }
             _ => {
+                if let Err(error) = draft::validate_rules(&d, &p.story) {
+                    self.message = Some(Err(error));
+                    return;
+                }
                 let blank = (p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty()).then(|| p.story.scenes[0].id.clone());
                 let new = draft::apply_draft(&mut p.story, &d);
                 if let (Some(old), Some(first)) = (blank, new.first()) {

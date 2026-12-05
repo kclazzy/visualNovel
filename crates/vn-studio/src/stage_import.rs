@@ -200,8 +200,10 @@ fn apply(p: &mut Project, part: Part, path: &Path) -> Result<(), String> {
                     return Err("В истории нет текста.".into());
                 }
                 draft::Draft {
+                    variables:vec![],
                     characters: vec![],
                     scenes: vec![draft::DraftScene {
+                        backgrounds:vec![],
                         key: "start".into(),
                         name: name.into(),
                         chapter: None,
@@ -214,7 +216,7 @@ fn apply(p: &mut Project, part: Part, path: &Path) -> Result<(), String> {
             } else {
                 draft::parse_draft(&text)?
             };
-            draft::validate_exits(&d)?;
+            draft::validate_rules(&d,&p.story)?;
             let added = if p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty() {
                 draft::apply_draft(&mut p.story, &d)
             } else {

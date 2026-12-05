@@ -346,6 +346,10 @@ impl Studio {
 
     fn build(&mut self, what: Build) {
         let Some(p) = &mut self.project else { return };
+        if let Some(scene) = p.story.scenes.iter().find(|scene| !scene.backgrounds.is_empty()) {
+            p.status = format!("В сцене «{}» остались задания на фоны. Откройте «Производство», снимите закрепление сцены, если оно включено, и запустите постановку.", scene.name);
+            return;
+        }
         if !p.check() {
             p.status = "Сборка остановлена: исправьте ошибки (красные строки в списке замечаний)".into();
             return;

@@ -23,6 +23,20 @@ pub enum Cond {
     Not { cond: Box<Cond> },
 }
 
+pub(crate) fn optional<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Cond>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Text(String),
+        Tree(Cond),
+    }
+    match Option::<Input>::deserialize(d)? {
+        Some(Input::Text(s)) => Cond::parse(&s).map(Some).map_err(serde::de::Error::custom),
+        Some(Input::Tree(c)) => Ok(Some(c)),
+        None => Ok(None),
+    }
+}
+
 impl Cond {
     pub fn eval(&self, vars: &Vars) -> bool {
         match self {

@@ -17,7 +17,7 @@ fn say(id: &str, speaker: Option<&str>, style: TextStyle, text: &str) -> Event {
 }
 
 fn scene(id: &str, events: Vec<Event>) -> Scene {
-    Scene { id: id.into(), name: format!("Сцена {id}"), description: String::new(), chapter: None, events }
+    Scene { backgrounds: vec![], id: id.into(), name: format!("Сцена {id}"), description: String::new(), chapter: None, events }
 }
 
 fn story() -> Story {

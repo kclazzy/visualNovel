@@ -441,13 +441,15 @@ pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, clou
         let continues = index + 1 < parts.len();
         let bridge = if continues { "Хотя бы один выход в следующую главу обозначь ending со значением NEXT_CHAPTER. Другие именованные финалы завершают игру." } else { "Заверши маршруты именованными финалами." };
         let prompt = format!("Создай игровые сцены раздела {} из {}. Все сцены достижимы. Используй язык рукописи. {bridge}\n{part}\nПлан:\n{}\nЗакреплённые факты и цитаты:\n{}\nСцены перехода из предыдущей главы (альтернативные входы):\n{carry}", index+1,parts.len(),brief.plan,brief.facts);
+        let prompt = format!("{prompt}\nПеременные проекта: {}", serde_json::to_string(&story.variables).map_err(err)?);
         let mut d = text(dir,model,cloud,draft::SYSTEM_PROMPT,&guide::SCRIPT.prompt(brief,&prompt),|reply| {
             let d = draft::parse_draft(reply)?;
-            draft::validate_exits(&d)?;
+            draft::validate_rules(&d, &story)?;
             if d.scenes.iter().any(|s| s.ending.as_deref()==Some("NEXT_CHAPTER")) != continues {
                 return Err("Проверьте переход NEXT_CHAPTER между главами.".into());
             }
             let mut check = Story::new("Проверка");
+            check.variables = story.variables.clone();
             draft::apply_draft(&mut check,&d);
             verify(dir,&check)?;
             Ok(d)
@@ -553,6 +555,12 @@ fn direct(
     })
 }
 
+fn background_event(dir: &Path, brief: &Brief, cloud: &impl Cloud, description: &str) -> Result<Event, String> {
+    let prompt = guide::BG.prompt(brief, &format!("{}. {}", brief.style, description));
+    let image = resource(dir, Media::Background, &prompt, cloud, &brief.media, "", "")?;
+    Ok(Event::new(EventKind::Background { image, fade: 0.3 }))
+}
+
 pub fn produce(
     dir: &Path,
     base: Story,
@@ -578,18 +586,22 @@ pub fn produce(
             None
         } else {
             let shot = direct(dir, model, cloud, sc, &screenplay, &brief)?;
-            let bg = resource(
-                dir,
-                Media::Background,
-                &guide::BG.prompt(&brief, &format!("{}. {}", brief.style, shot.background)),
-                cloud,
-                &brief.media,
-                "",
-                "",
-            )?;
-            events.push(Event::new(EventKind::Background { image: bg, fade: 0.3 }));
+            let description = sc.backgrounds.first().filter(|cue| cue.when.is_none())
+                .map_or(shot.background.as_str(), |cue| cue.prompt.as_str());
+            events.push(background_event(dir, &brief, cloud, description)?);
             Some(shot)
         };
+        let mut variants = Vec::new();
+        for cue in sc.backgrounds.drain(..) {
+            if let Some(condition) = cue.when {
+                let mut event = background_event(dir, &brief, cloud, &cue.prompt)?;
+                event.background_when = Some(condition);
+                variants.push(event);
+            }
+        }
+        let after_base = sc.events.iter().position(|event| matches!(event.kind, EventKind::Background { .. }))
+            .map_or(0, |index| index + 1);
+        sc.events.splice(after_base..after_base, variants);
         if !sc.events.iter().any(|e|matches!(e.kind,EventKind::DialogBox{..})) {
             events.push(Event::new(EventKind::DialogBox{pos:shot.as_ref().and_then(|s|s.dialog).unwrap_or_default()}));
         }
@@ -1106,6 +1118,9 @@ pub(crate) fn scene_resources(story:&Story, files:&BTreeSet<String>)->Vec<String
             }
         }
         let mut missing = Vec::new();
+        if !sc.backgrounds.is_empty() {
+            missing.push(format!("задания на фоны: {}", sc.backgrounds.len()));
+        }
         if sc.events.is_empty() {
             missing.push("сценарий".into());
         }

@@ -22,12 +22,18 @@ pub struct DraftLine {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct DraftChoice {
+    #[serde(default, deserialize_with="crate::cond::optional")]
+    pub when: Option<crate::cond::Cond>,
+    #[serde(default)]
+    pub effects: Vec<VarOp>,
     pub text: String,
     pub goto: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct DraftScene {
+    #[serde(default)]
+    pub backgrounds:Vec<BackgroundCue>,
     pub key: String,
     pub name: String,
     #[serde(default)]
@@ -45,6 +51,8 @@ pub struct DraftScene {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Draft {
     #[serde(default)]
+    pub variables:Vec<VarDef>,
+    #[serde(default)]
     pub characters: Vec<DraftCharacter>,
     pub scenes: Vec<DraftScene>,
 }
@@ -52,21 +60,24 @@ pub struct Draft {
 pub const SYSTEM_PROMPT: &str = r#"Ты сценарист визуальных новелл. Отвечай ТОЛЬКО одним JSON-объектом без пояснений и без markdown.
 Формат:
 {
+  "variables": [{"name":"свет","initial":false,"description":"горит ли маяк"}],
   "characters": [{"name": "Имя", "description": "кратко о персонаже"}],
   "scenes": [{
     "key": "короткий_латинский_ключ",
     "name": "Название сцены",
     "chapter": "Название главы",
+    "backgrounds": [{"prompt":"Тёмная гавань"},{"prompt":"Гавань освещена маяком","when":"свет == true"}],
     "lines": [
       {"speaker": "Имя", "text": "Реплика персонажа"},
       {"speaker": "Имя", "text": "Мысли персонажа", "thought": true},
       {"text": "Авторское повествование"}
     ],
-    "choices": [{"text": "Вариант игрока", "goto": "ключ_сцены"}],
+    "choices": [{"text":"Зажечь","goto":"ключ_сцены","effects":[{"var":"свет","action":"set","value":true}]},{"text":"Оставить как есть","goto":"ключ_сцены"}],
     "next": "ключ_сцены",
     "ending": "Название концовки"
   }]
 }
+Используй переменные и условные рисунки для последствий именно этой рукописи. Пример с маяком замени сюжетом автора. when в варианте ограничивает доступность; оставь хотя бы один вариант без условия. effects исполняются перед переходом. Действия set, add, sub; add/sub только для целых. Для условных фонов опиши сначала общий фон, затем варианты с when. Имена переменных и типы должны совпадать во всех главах.
 Правила: у каждой сцены ровно одно из полей choices, next или ending. Все goto и next указывают на key существующих сцен из этого же ответа. Первая сцена — начало истории. Не используй поля, которых нет в формате."#;
 
 /// Запрос на новую историю.
@@ -90,8 +101,9 @@ fn scene_context(story: &Story, scene: &Scene) -> String {
             _ => None,
         })
         .collect();
+    let variables = serde_json::to_string(&story.variables).unwrap_or_default();
     let tail = lines.split_off(lines.len().saturating_sub(20));
-    format!("История «{}». Сцена «{}». {}\nПерсонажи:\n{}\nПоследние реплики:\n{}", story.meta.name, scene.name, scene.description, cast.join("\n"), tail.join("\n"))
+    format!("История «{}». Сцена «{}». {}\nПеременные: {variables}\nПерсонажи:\n{}\nПоследние реплики:\n{}", story.meta.name, scene.name, scene.description, cast.join("\n"), tail.join("\n"))
 }
 
 pub fn continue_prompt(story: &Story, scene: &Scene, wish: &str, language: &str) -> String {
@@ -150,6 +162,11 @@ fn say_events(story: &mut Story, lines: &[DraftLine]) -> Vec<Event> {
 /// Добавить сцены черновика в историю. Возвращает ID новых сцен.
 /// Ссылки на неизвестные ключи остаются пустыми — их покажет проверка проекта.
 pub fn apply_draft(story: &mut Story, draft: &Draft) -> Vec<SceneId> {
+    for v in &draft.variables {
+        if !story.variables.iter().any(|old| old.name == v.name) {
+            story.variables.push(v.clone());
+        }
+    }
     for c in &draft.characters {
         character_id(story, &c.name, &c.description);
     }
@@ -172,7 +189,13 @@ pub fn apply_draft(story: &mut Story, draft: &Draft) -> Vec<SceneId> {
         let mut events = say_events(story, &d.lines);
         let target = |key: &str| ids.get(key).cloned();
         if !d.choices.is_empty() {
-            events.push(Event::new(EventKind::Choice { prompt: String::new(), options: d.choices.iter().map(|c| ChoiceOption::new(c.text.trim(), target(&c.goto))).collect() }));
+            let options = d.choices.iter().map(|choice| {
+                let mut option = ChoiceOption::new(choice.text.trim(), target(&choice.goto));
+                option.cond = choice.when.clone();
+                option.effects = choice.effects.clone();
+                option
+            }).collect();
+            events.push(Event::new(EventKind::Choice { prompt: String::new(), options }));
         } else if let Some(to) = d.next.as_deref().and_then(target) {
             events.push(Event::new(EventKind::Goto { scene: to }));
         } else if let Some(title) = &d.ending {
@@ -180,7 +203,7 @@ pub fn apply_draft(story: &mut Story, draft: &Draft) -> Vec<SceneId> {
         }
         let id = ids[d.key.as_str()].clone();
         story.layout.insert(id.clone(), [(i % 4) as f32 * 260.0, floor + (i / 4) as f32 * 170.0]);
-        story.scenes.push(Scene { id, name: d.name.clone(), description: String::new(), chapter, events });
+        story.scenes.push(Scene { backgrounds:d.backgrounds.clone(), id, name: d.name.clone(), description: String::new(), chapter, events });
     }
     let new: Vec<SceneId> = draft.scenes.iter().map(|d| ids[d.key.as_str()].clone()).collect();
     if pristine || story.meta.start_scene.is_none() {
@@ -213,12 +236,103 @@ pub fn validate_exits(draft: &Draft) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolve names against both the existing project and declarations in this response.
+pub fn validate_rules(draft: &Draft, story: &Story) -> Result<(), String> {
+    validate_exits(draft)?;
+    let mut vars: BTreeMap<&str, &Value> = story
+        .variables
+        .iter()
+        .map(|v| (v.name.as_str(), &v.initial))
+        .collect();
+    let mut declared = BTreeSet::new();
+    for v in &draft.variables {
+        if v.name.is_empty()
+            || !v.name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            || !declared.insert(&v.name)
+        {
+            return Err(format!(
+                "Пустое, недопустимое или повторное имя переменной «{}».",
+                v.name
+            ));
+        }
+        if vars
+            .get(v.name.as_str())
+            .is_some_and(|old| **old != v.initial)
+        {
+            return Err(format!(
+                "Конфликт начального значения переменной «{}».",
+                v.name
+            ));
+        }
+        vars.insert(&v.name, &v.initial);
+    }
+    for sc in &draft.scenes {
+        let problem = |msg: String| format!("Сцена «{}»: {msg}", sc.name);
+        if !sc.choices.is_empty() && sc.choices.iter().all(|c| c.when.is_some()) {
+            return Err(problem("нужен хотя бы один выбор без условия.".into()));
+        }
+        for choice in &sc.choices {
+            if let Some(c) = &choice.when {
+                validate_condition(c, &vars).map_err(&problem)?;
+            }
+            for op in &choice.effects {
+                let v = vars.get(op.var.as_str()).ok_or_else(|| {
+                    problem(format!(
+                        "выбор «{}» меняет неизвестную переменную «{}».",
+                        choice.text, op.var
+                    ))
+                })?;
+                if std::mem::discriminant(*v) != std::mem::discriminant(&op.value)
+                    || (!matches!(op.action, VarAction::Set) && !matches!(v, Value::Int(_)))
+                {
+                    return Err(problem(format!(
+                        "недопустимый тип эффекта «{}» у выбора «{}».",
+                        op.var, choice.text
+                    )));
+                }
+            }
+        }
+        for (i, cue) in sc.backgrounds.iter().enumerate() {
+            if cue.prompt.trim().is_empty() {
+                return Err(problem("пустое задание художнику.".into()));
+            }
+            if let Some(c) = &cue.when {
+                validate_condition(c, &vars).map_err(&problem)?;
+            } else if i != 0 {
+                return Err(problem("общий фон должен быть первым.".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_condition(c: &crate::cond::Cond, vars: &BTreeMap<&str, &Value>) -> Result<(), String> {
+    use crate::cond::{Cmp, Cond};
+    match c {
+        Cond::Cmp { var, cmp, value } => {
+            let v = vars
+                .get(var.as_str())
+                .ok_or_else(|| format!("неизвестная переменная «{var}» в условии."))?;
+            if std::mem::discriminant(*v) != std::mem::discriminant(value)
+                || (matches!(v, Value::Bool(_)) && !matches!(cmp, Cmp::Eq | Cmp::Ne))
+            {
+                return Err(format!("несовместимое сравнение «{c}»."));
+            }
+            Ok(())
+        }
+        Cond::Not { cond } => validate_condition(cond, vars),
+        Cond::And { items } | Cond::Or { items } => items
+            .iter()
+            .try_for_each(|item| validate_condition(item, vars)),
+    }
+}
+
 pub fn attach_branch(story: &mut Story, source: &SceneId, label: &str, draft: &Draft) -> Result<Vec<SceneId>, String> {
     let at = story.scene(source).and_then(branch_exit).ok_or("Выберите сцену с переходом, концовкой или выбором маршрута.")?;
     if label.trim().is_empty() {
         return Err("Введите название нового варианта выбора.".into());
     }
-    validate_exits(draft)?;
+    validate_rules(draft,story)?;
     let mut candidate = story.clone();
     let added = apply_draft(&mut candidate, draft);
     if crate::analysis::reachable(&candidate, &added[0]).len() != added.len() || crate::analysis::endings_from(&candidate, &added[0]).is_empty() {
@@ -350,5 +464,51 @@ mod tests {
         assert!(matches!(&sc.events[2].kind, EventKind::Say { speaker: Some(_), .. }));
         let prompt = continue_prompt(&story, story.scene(&help).unwrap(), "", "русский");
         assert!(prompt.contains("Гость: Новая 2") && prompt.contains("Спасибо"));
+    }
+}
+
+#[cfg(test)]
+mod consequence_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rejects_invalid_rules_without_attaching_partial_branch() {
+        let baseline = Story::new("Маяк");
+        let source = baseline.scenes[0].id.clone();
+        let mut baseline = baseline;
+        baseline.scenes[0].events.push(Event::new(EventKind::End {
+            title: "Утро".into(),
+        }));
+        for (when, value, variable, expected) in [
+            ("горит == true", json!(1), "горит", "тип эффекта"),
+            (
+                "горит == true",
+                json!(true),
+                "нет",
+                "неизвестную переменную",
+            ),
+            (
+                "нет == true",
+                json!(true),
+                "горит",
+                "неизвестная переменная",
+            ),
+            (
+                "горит >= false",
+                json!(true),
+                "горит",
+                "несовместимое сравнение",
+            ),
+        ] {
+            let input = json!({"variables":[{"name":"горит","initial":false}],"scenes":[
+                {"key":"start","name":"Начало","choices":[{"text":"Дальше","goto":"end","effects":[{"var":variable,"value":value}]}]},
+                {"key":"end","name":"Гавань","backgrounds":[{"prompt":"Свет","when":when}],"ending":"Утро"}]});
+            let draft = parse_draft(&input.to_string()).unwrap();
+            let mut project = baseline.clone();
+            let error = attach_branch(&mut project, &source, "Новый путь", &draft).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(project, baseline);
+        }
     }
 }
