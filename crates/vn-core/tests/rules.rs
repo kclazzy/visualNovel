@@ -51,9 +51,9 @@ fn rich() -> Story {
         ev("a14", EventKind::Choice { prompt: String::new(), options: vec![option, leave] }),
     ];
     s.scenes = vec![
-        Scene { backgrounds: vec![], id: "a".into(), name: "А".into(), description: String::new(), chapter: Some("c1".into()), events: a },
-        Scene { backgrounds: vec![], id: "b".into(), name: "Б".into(), description: String::new(), chapter: Some("c1".into()), events: vec![say("b1", None, "Вместе."), ev("b2", EventKind::End { title: "Хорошая".into() })] },
-        Scene { backgrounds: vec![], id: "c".into(), name: "В".into(), description: String::new(), chapter: None, events: vec![say("c1", None, "Одна."), ev("c2", EventKind::Goto { scene: "b".into() })] },
+        Scene { source_ids: Default::default(), backgrounds: vec![], id: "a".into(), name: "А".into(), description: String::new(), chapter: Some("c1".into()), events: a },
+        Scene { source_ids: Default::default(), backgrounds: vec![], id: "b".into(), name: "Б".into(), description: String::new(), chapter: Some("c1".into()), events: vec![say("b1", None, "Вместе."), ev("b2", EventKind::End { title: "Хорошая".into() })] },
+        Scene { source_ids: Default::default(), backgrounds: vec![], id: "c".into(), name: "В".into(), description: String::new(), chapter: None, events: vec![say("c1", None, "Одна."), ev("c2", EventKind::Goto { scene: "b".into() })] },
     ];
     s.meta.start_scene = Some("a".into());
     s
@@ -259,7 +259,7 @@ fn save_from_a_twice_removed_scene_follows_the_chain_and_broken_chains_fall_back
 fn copied_chapter_links_its_copies_to_each_other_and_keeps_outside_links() {
     let mut s = rich();
     s.scene_mut(&"c".into()).unwrap().chapter = None;
-    s.scenes.push(Scene { backgrounds: vec![], id: "d".into(), name: "Г".into(), description: String::new(), chapter: Some("c1".into()), events: vec![ev("d1", EventKind::Branch { cond: Cond::parse("trust > 0").unwrap(), scene: "b".into() }), ev("d2", EventKind::Goto { scene: "a".into() })] });
+    s.scenes.push(Scene { source_ids: Default::default(), backgrounds: vec![], id: "d".into(), name: "Г".into(), description: String::new(), chapter: Some("c1".into()), events: vec![ev("d1", EventKind::Branch { cond: Cond::parse("trust > 0").unwrap(), scene: "b".into() }), ev("d2", EventKind::Goto { scene: "a".into() })] });
     let new = duplicate_chapter(&mut s, &"c1".into()).unwrap();
     let copies: Vec<&Scene> = s.scenes.iter().filter(|x| x.chapter.as_ref() == Some(&new)).collect();
     assert_eq!(copies.len(), 3);

@@ -373,7 +373,7 @@ pub(crate) mod tests {
     }
 
     pub fn scene(id: &str, events: Vec<Event>) -> Scene {
-        Scene { backgrounds: vec![], id: id.into(), name: id.into(), description: String::new(), chapter: None, events }
+        Scene { source_ids: Default::default(), backgrounds: vec![], id: id.into(), name: id.into(), description: String::new(), chapter: None, events }
     }
 
     pub fn story(scenes: Vec<Scene>) -> Story {

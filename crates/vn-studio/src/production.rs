@@ -95,6 +95,9 @@ pub enum Media {
 }
 
 pub trait Cloud {
+    fn expand_references(&self, _dir: &Path, source: &str) -> Result<String, String> {
+        Ok(source.to_owned())
+    }
     fn system_voice(&self) -> bool {false}
     fn speech_enabled(&self) -> bool {true}
     fn image_cache_model(&self) -> Option<String> { None }
@@ -144,6 +147,9 @@ impl Providers {
 }
 
 impl Cloud for Providers {
+    fn expand_references(&self, dir: &Path, source: &str) -> Result<String, String> {
+        crate::references::expand(dir, source, &self.text_ai.for_role("vision"))
+    }
     fn system_voice(&self) -> bool {self.single_model()}
     fn speech_enabled(&self) -> bool {!self.system_voice() || crate::single_model::speech_available()}
     fn image_cache_model(&self) -> Option<String> {
@@ -319,7 +325,7 @@ pub(crate) fn fetch_media(
     Ok(image)
 }
 
-fn hash(parts: &[&str]) -> String {
+pub(crate) fn hash(parts: &[&str]) -> String {
     let encoded = serde_json::to_vec(parts).expect("strings serialize");
     digest(&SHA256, &encoded)
         .as_ref()
@@ -393,9 +399,10 @@ pub fn plan(dir: &Path, brief: &Brief, model: &str, cloud: &impl Cloud) -> Resul
         if !unit.trim().is_empty(){units.push(unit);}
     }
     for (i, part) in units.iter().enumerate() {
+        let expanded = cloud.expand_references(dir, part)?;
         let previous = plans.last().map(String::as_str).unwrap_or("");
         let checklist=PLAN_AREAS.iter().map(|(name,hint)|format!("{name}: {hint}")).collect::<Vec<_>>().join("\n");
-        let prompt = format!("Для каждого пункта и подраздела материала укажи, в какой сцене и каким игровым действием или ресурсом он реализуется. Сохрани исходные заголовки. Свяжи характеристики персонажей, локации, правила мира и выборы с проверяемым результатом. Заверши план отдельными заполненными строками:\n{checklist}\nРаздел {}. Материал автора:\n{part}\nПлан предыдущего раздела:\n{previous}\nЗакреплённые факты и реплики:\n{}", i+1, brief.facts);
+        let prompt = format!("Для каждого пункта и подраздела материала укажи, в какой сцене и каким игровым действием или ресурсом он реализуется. Сохрани исходные заголовки. Свяжи характеристики персонажей, локации, правила мира и выборы с проверяемым результатом. Заверши план отдельными заполненными строками:\n{checklist}\nРаздел {}. Материал автора:\n{expanded}\nПлан предыдущего раздела:\n{previous}\nЗакреплённые факты и реплики:\n{}", i+1, brief.facts);
         let result = text(dir, model, cloud, PLAN, &guide::PLAN.prompt(brief, &prompt), |s| {
             if s.trim().is_empty() { Err("План пуст".into()) } else { Ok(s.to_owned()) }
         })?;
@@ -434,17 +441,25 @@ pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, clou
     if story.scenes.len() != 1 || !story.scenes[0].events.is_empty() || brief.locked.contains(&story.scenes[0].id) {
         return Ok(story);
     }
-    let parts = screenplay_parts(&brief.source)?;
+    let manuscript = crate::coverage::Manuscript::read(&brief.source);
+    let parts = screenplay_parts(&manuscript.annotated)?;
     let mut links = Vec::<SceneId>::new();
     let mut carry = String::new();
     for (index, part) in parts.iter().enumerate() {
+        let allowed = manuscript.ids_in(part);
+        let expanded = cloud.expand_references(dir, part)?;
         let continues = index + 1 < parts.len();
         let bridge = if continues { "Хотя бы один выход в следующую главу обозначь ending со значением NEXT_CHAPTER. Другие именованные финалы завершают игру." } else { "Заверши маршруты именованными финалами." };
-        let prompt = format!("Создай игровые сцены раздела {} из {}. Все сцены достижимы. Используй язык рукописи. {bridge}\n{part}\nПлан:\n{}\nЗакреплённые факты и цитаты:\n{}\nСцены перехода из предыдущей главы (альтернативные входы):\n{carry}", index+1,parts.len(),brief.plan,brief.facts);
+        let prompt = format!("Создай игровые сцены раздела {} из {}. Все сцены достижимы. Используй язык рукописи. {bridge} Для каждой сцены перечисли в массиве source_ids метки src-… тех пунктов и иллюстраций, которые использованы в этой сцене. Копируй метки из этого раздела без квадратных скобок. Пропущенные пункты оставь без ссылки.\n{expanded}\nПлан:\n{}\nЗакреплённые факты и цитаты:\n{}\nСцены перехода из предыдущей главы (альтернативные входы):\n{carry}", index+1,parts.len(),brief.plan,brief.facts);
         let prompt = format!("{prompt}\nПеременные проекта: {}", serde_json::to_string(&story.variables).map_err(err)?);
         let mut d = text(dir,model,cloud,draft::SYSTEM_PROMPT,&guide::SCRIPT.prompt(brief,&prompt),|reply| {
             let d = draft::parse_draft(reply)?;
             draft::validate_rules(&d, &story)?;
+            for scene in &d.scenes {
+                if let Some(id) = scene.source_ids.iter().find(|id| !allowed.contains(id.as_str())) {
+                    return Err(format!("Сцена «{}» ссылается на отсутствующий пункт рукописи {id}.", scene.name));
+                }
+            }
             if d.scenes.iter().any(|s| s.ending.as_deref()==Some("NEXT_CHAPTER")) != continues {
                 return Err("Проверьте переход NEXT_CHAPTER между главами.".into());
             }

@@ -41,6 +41,7 @@ struct FrameCheck {
 
 #[derive(Default)]
 pub struct ProductionPanel {
+    coverage: crate::coverage::Report,
     frames: Option<FrameCheck>,
     importer: crate::manuscript::Importer,
     field_imports:std::collections::BTreeMap<String,crate::manuscript::Importer>,
@@ -141,7 +142,6 @@ impl ProductionPanel {
         self.status = "Подготовка…".into();
         std::thread::spawn(move || {
             let result = (|| {
-                brief.source=crate::references::expand(&dir,&brief.source,&providers.text_ai.for_role("vision"))?;
                 if matches!(step, Step::Stage | Step::Release)
                     && story
                         .scenes
@@ -274,6 +274,7 @@ impl ProductionPanel {
             if !hints.is_empty(){
                 egui::CollapsingHeader::new(format!("Подсказки по плану · {}",hints.len())).default_open(true).show(ui,|ui|{egui::ScrollArea::vertical().id_salt("plan-hints").max_height(140.0).show(ui,|ui|{for hint in &hints {ui.label(hint);}});});
             }
+            ui.collapsing("Сверка с рукописью", |ui| self.coverage.ui(ui, p));
             ui.collapsing("Что готово в сценах",|ui|{
                 self.frame_check(ui,p);
                 for line in production::scene_resources(&p.story,&p.files){ui.label(line);}

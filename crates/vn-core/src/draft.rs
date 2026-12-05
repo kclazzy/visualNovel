@@ -33,6 +33,8 @@ pub struct DraftChoice {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct DraftScene {
     #[serde(default)]
+    pub source_ids: BTreeSet<String>,
+    #[serde(default)]
     pub backgrounds:Vec<BackgroundCue>,
     pub key: String,
     pub name: String,
@@ -66,6 +68,7 @@ pub const SYSTEM_PROMPT: &str = r#"Ты сценарист визуальных 
     "key": "короткий_латинский_ключ",
     "name": "Название сцены",
     "chapter": "Название главы",
+    "source_ids": [],
     "backgrounds": [{"prompt":"Тёмная гавань"},{"prompt":"Гавань освещена маяком","when":"свет == true"}],
     "lines": [
       {"speaker": "Имя", "text": "Реплика персонажа"},
@@ -78,6 +81,7 @@ pub const SYSTEM_PROMPT: &str = r#"Ты сценарист визуальных 
   }]
 }
 Используй переменные и условные рисунки для последствий именно этой рукописи. Пример с маяком замени сюжетом автора. when в варианте ограничивает доступность; оставь хотя бы один вариант без условия. effects исполняются перед переходом. Действия set, add, sub; add/sub только для целых. Для условных фонов опиши сначала общий фон, затем варианты с when. Имена переменных и типы должны совпадать во всех главах.
+source_ids содержит только предоставленные метки рукописи src-…; если их нет, оставь массив пустым.
 Правила: у каждой сцены ровно одно из полей choices, next или ending. Все goto и next указывают на key существующих сцен из этого же ответа. Первая сцена — начало истории. Не используй поля, которых нет в формате."#;
 
 /// Запрос на новую историю.
@@ -203,7 +207,7 @@ pub fn apply_draft(story: &mut Story, draft: &Draft) -> Vec<SceneId> {
         }
         let id = ids[d.key.as_str()].clone();
         story.layout.insert(id.clone(), [(i % 4) as f32 * 260.0, floor + (i / 4) as f32 * 170.0]);
-        story.scenes.push(Scene { backgrounds:d.backgrounds.clone(), id, name: d.name.clone(), description: String::new(), chapter, events });
+        story.scenes.push(Scene { source_ids: d.source_ids.clone(), backgrounds:d.backgrounds.clone(), id, name: d.name.clone(), description: String::new(), chapter, events });
     }
     let new: Vec<SceneId> = draft.scenes.iter().map(|d| ids[d.key.as_str()].clone()).collect();
     if pristine || story.meta.start_scene.is_none() {

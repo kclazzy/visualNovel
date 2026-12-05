@@ -95,7 +95,7 @@ fn copy_scenes(story: &mut Story, ids: &[SceneId], chapter: Option<Option<Chapte
         .scenes
         .iter()
         .filter(|s| ids.contains(&s.id))
-        .map(|s| Scene { backgrounds: s.backgrounds.clone(), id: remap[&s.id].clone(), name: format!("{} (копия)", s.name), description: s.description.clone(), chapter: chapter.clone().unwrap_or(s.chapter.clone()), events: fresh_events(&s.events, if ids.len() > 1 { &remap } else { &EMPTY }) })
+        .map(|s| Scene { source_ids: s.source_ids.clone(), backgrounds: s.backgrounds.clone(), id: remap[&s.id].clone(), name: format!("{} (копия)", s.name), description: s.description.clone(), chapter: chapter.clone().unwrap_or(s.chapter.clone()), events: fresh_events(&s.events, if ids.len() > 1 { &remap } else { &EMPTY }) })
         .collect();
     for (old, new) in &remap {
         if let Some([x, y]) = story.layout.get(old).copied() {

@@ -203,6 +203,7 @@ fn apply(p: &mut Project, part: Part, path: &Path) -> Result<(), String> {
                     variables:vec![],
                     characters: vec![],
                     scenes: vec![draft::DraftScene {
+                        source_ids: Default::default(),
                         backgrounds:vec![],
                         key: "start".into(),
                         name: name.into(),

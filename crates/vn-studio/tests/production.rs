@@ -393,3 +393,41 @@ fn screenplay_consequences_survive_native_and_web_export() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn screenplay_traces_manuscript_evidence_to_the_saved_scene() {
+    struct Writer;
+    impl Cloud for Writer {
+        fn asset(&self, _: Media, _: &str) -> Result<Vec<u8>, String> { unreachable!() }
+        fn text(&self, _: &str, prompt: &str) -> Result<String, String> {
+            let id = prompt.lines().find(|line| line.starts_with("[src-") && line.contains("Лампа"))
+                .and_then(|line| line.split_once(']')).expect("выдержка с устойчивой ссылкой").0.trim_start_matches('[');
+            Ok(serde_json::json!({"scenes":[{"key":"bay","name":"Гавань","source_ids":[id],"lines":[{"text":"Лампа горит."}],"ending":"Утро"}]}).to_string())
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = vn_store::project::create(tmp.path(), "Порт").unwrap();
+    let brief = Brief { source: "# Порт\nЛампа горит.\nВ тумане слышен звон.".into(), ..Default::default() };
+    let story = screenplay(tmp.path(), base, &brief, "test", &Writer).unwrap();
+    vn_store::project::save(tmp.path(), &story).unwrap();
+    let loaded = vn_store::project::load(tmp.path()).unwrap();
+    let data = serde_json::to_value(&loaded.story.scenes[0]).unwrap();
+    assert_eq!(data["source_ids"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn screenplay_refuses_a_citation_outside_its_manuscript() {
+    struct Writer;
+    impl Cloud for Writer {
+        fn asset(&self, _: Media, _: &str) -> Result<Vec<u8>, String> { unreachable!() }
+        fn text(&self, _: &str, _: &str) -> Result<String, String> {
+            Ok(r#"{"scenes":[{"key":"end","name":"Порт","source_ids":["src-invented"],"ending":"Утро"}]}"#.into())
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = vn_store::project::create(tmp.path(), "Порт").unwrap();
+    let brief = Brief { source: "Утром героиня покидает порт.".into(), ..Default::default() };
+    let error = screenplay(tmp.path(), base.clone(), &brief, "test", &Writer).unwrap_err();
+    assert!(error.contains("src-invented"));
+    assert_eq!(vn_store::project::load(tmp.path()).unwrap().story, base);
+}

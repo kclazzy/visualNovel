@@ -376,6 +376,8 @@ pub struct BackgroundCue {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub source_ids: BTreeSet<String>,
     #[serde(default, skip_serializing_if="Vec::is_empty")]
     pub backgrounds: Vec<BackgroundCue>,
     pub id: SceneId,
@@ -390,7 +392,7 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(name: &str) -> Self {
-        Self { backgrounds: vec![], id: SceneId::new("sc"), name: name.to_string(), description: String::new(), chapter: None, events: vec![] }
+        Self { source_ids: Default::default(), backgrounds: vec![], id: SceneId::new("sc"), name: name.to_string(), description: String::new(), chapter: None, events: vec![] }
     }
     pub fn event_index(&self, id: &EventId) -> Option<usize> {
         self.events.iter().position(|e| &e.id == id)

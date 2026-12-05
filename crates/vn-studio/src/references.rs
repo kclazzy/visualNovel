@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-const PREFIX: &str = "[[vn-image:";
+pub(crate) const PREFIX: &str = "[[vn-image:";
 pub const FOLDER: &str = "production/references";
 pub type Images = BTreeMap<String, Vec<u8>>;
 fn id(bytes: &[u8]) -> String {
@@ -54,13 +54,17 @@ pub fn save(dir: &Path, source: &str, images: &Images) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn valid_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn expand(dir: &Path, source: &str, settings: &AiSettings) -> Result<String, String> {
     let mut rest = source;
     let mut result = String::new();
     while let Some((before, tail)) = rest.split_once(PREFIX) {
         result.push_str(before);
         let (key, after) = tail.split_once("]]").ok_or("Повреждена ссылка на иллюстрацию.")?;
-        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_key(key) {
             return Err("Некорректная ссылка на иллюстрацию.".into());
         }
         let bytes = fs::read(dir.join(FOLDER).join(format!("{key}.jpg"))).map_err(|e| format!("Не найдена иллюстрация: {e}"))?;

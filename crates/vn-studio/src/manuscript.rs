@@ -409,8 +409,15 @@ mod tests {
         zip.finish().unwrap();
         let material = Material::read(&path).unwrap();
         assert!(material.selected().starts_with("Пальто героя[[vn-image:"));
+        let index = crate::coverage::Manuscript::read(&material.selected());
+        assert_eq!(index.ids_in(&index.annotated).len(), 2);
+        let mut vision = crate::ai::AiSettings::default();
+        vision.single_model = Some(true);
         references::save(tmp.path(), &material.selected(), &material.images).unwrap();
         assert_eq!(std::fs::read_dir(tmp.path().join(references::FOLDER)).unwrap().count(), 1);
+        let expanded = references::expand(tmp.path(), &index.annotated, &vision).unwrap();
+        assert_eq!(index.ids_in(&expanded), index.ids_in(&index.annotated));
+        assert!(expanded.contains("карта цветов"));
     }
 
     #[test]
