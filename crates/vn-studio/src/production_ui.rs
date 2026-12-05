@@ -32,8 +32,16 @@ struct Job {
     step: Step,
 }
 
+struct FrameCheck {
+    story: Story,
+    files: std::collections::BTreeSet<String>,
+    result: Receiver<crate::frames::Report>,
+    report: Option<crate::frames::Report>,
+}
+
 #[derive(Default)]
 pub struct ProductionPanel {
+    frames: Option<FrameCheck>,
     importer: crate::manuscript::Importer,
     pub routes: crate::routes_ui::RoutePanel,
     job: Option<Job>,
@@ -53,6 +61,40 @@ impl Drop for ProductionPanel {
     }
 }
 impl ProductionPanel {
+    fn frame_check(&mut self, ui:&mut Ui, p:&mut Project) {
+        if self.frames.as_ref().is_some_and(|c| c.story!=p.story || c.files!=p.files) {self.frames=None;}
+        if ui.button("Проверить фон на сюжетных ветках").clicked() {
+            let (tx,rx)=mpsc::channel();
+            let story=p.story.clone();
+            let files=p.files.clone();
+            self.frames=Some(FrameCheck{story:story.clone(),files:files.clone(),result:rx,report:None});
+            std::thread::spawn(move||{let _=tx.send(crate::frames::inspect(&story,&files));});
+        }
+        let Some(check)=&mut self.frames else{return;};
+        if check.report.is_none(){
+            match check.result.try_recv(){
+                Ok(report)=>check.report=Some(report),
+                Err(mpsc::TryRecvError::Empty)=>{ui.spinner();ui.ctx().request_repaint_after(Duration::from_millis(80));return;}
+                Err(_)=>{ui.label("Проверка прервана. Запустите её повторно.");return;}
+            }
+        }
+        let report=check.report.as_ref().unwrap();
+        if report.frames.is_empty(){ui.label("На проверенных кадрах пропусков фона нет.");}
+        for note in &report.notes {ui.label(note);}
+        for (i,frame) in report.frames.iter().enumerate(){
+            ui.push_id(i,|ui|{
+                ui.label(frame.label(&p.story));
+                if ui.button("Показать проблемный кадр").clicked(){
+                    if let Some(rt)=frame.replay(&p.story){
+                        p.select(Some(frame.scene.clone()),frame.event.clone());
+                        p.open_preview(rt);
+                        if let Some(game)=&mut p.game{game.paused=true;}
+                    }
+                }
+            });
+        }
+    }
+
     pub fn from_idea(&mut self,p:&mut Project,settings:&AiSettings,source:&str) {
         p.tab=crate::app::Tab::Production;
         if self.job.is_some() || self.pending.is_some() {
@@ -230,7 +272,10 @@ impl ProductionPanel {
             if !hints.is_empty(){
                 egui::CollapsingHeader::new(format!("Подсказки по плану · {}",hints.len())).default_open(true).show(ui,|ui|{egui::ScrollArea::vertical().id_salt("plan-hints").max_height(140.0).show(ui,|ui|{for hint in &hints {ui.label(hint);}});});
             }
-            ui.collapsing("Что готово в сценах",|ui|{for line in production::readiness(&p.story,&p.files){ui.label(line);}});
+            ui.collapsing("Что готово в сценах",|ui|{
+                self.frame_check(ui,p);
+                for line in production::scene_resources(&p.story,&p.files){ui.label(line);}
+            });
 
             let before = p.brief.clone();
             if !single {crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);}

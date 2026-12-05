@@ -596,3 +596,33 @@ fn production_can_select_deepseek_without_opening_settings() {
     assert_eq!(h.state().cfg.ai.for_role("script").base_url, "https://api.deepseek.com/v1");
     assert_eq!(vn_studio::config::AppConfig::load(&tmp.path().join("config/studio.json")).ai.preset, h.state().cfg.ai.preset);
 }
+
+#[test]
+fn author_opens_the_missing_background_at_its_actual_event() {
+    let tmp=tempfile::tempdir().unwrap();
+    let mut h=with_project(tmp.path(),NewKind::Manual);
+    let event=Event::new(EventKind::End{title:"Утро".into()});
+    let id=event.id.clone();
+    h.state_mut().project.as_mut().unwrap().story.scenes[0].events=vec![event];
+    h.run();
+    click(&mut h,"Производство");
+    click(&mut h,"Что готово в сценах");
+    h.get_by_label("Проверить фон на сюжетных ветках").scroll_to_me();
+    h.run();
+    click(&mut h,"Проверить фон на сюжетных ветках");
+    for _ in 0..100 {
+        if h.get_all_by_label("Показать проблемный кадр").next().is_some(){break;}
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.get_by_label("Показать проблемный кадр").scroll_to_me();
+    h.run();
+    click(&mut h,"Показать проблемный кадр");
+    let p=h.state().project.as_ref().unwrap();
+    assert_eq!(p.tab,Tab::Preview);
+    assert_eq!(p.game.as_ref().unwrap().runtime().unwrap().state.event.as_ref(),Some(&id));
+    click(&mut h,"Редактировать этот кадр");
+    let p=h.state().project.as_ref().unwrap();
+    assert_eq!(p.tab,Tab::Stage);
+    assert_eq!(p.event.as_ref(),Some(&id));
+}

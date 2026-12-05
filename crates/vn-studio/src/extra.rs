@@ -29,6 +29,12 @@ pub fn preview_ui(ui: &mut Ui, p: &mut Project) {
                 g.start(scene);
             }
         }
+        if let Some(rt)=p.game.as_ref().and_then(|g|g.runtime()) {
+            if ui.button("Редактировать этот кадр").clicked(){
+                p.select(Some(rt.state.scene.clone()),rt.state.event.clone());
+                p.tab=Tab::Stage;
+            }
+        }
         ui.checkbox(&mut debug, "отладка");
         ui.weak("Правки из редактора попадают в предпросмотр после его перезапуска.");
     });

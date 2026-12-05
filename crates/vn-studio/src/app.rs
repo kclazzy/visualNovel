@@ -185,9 +185,17 @@ impl Project {
     }
 
     pub fn start_preview(&mut self, from_scene: bool) {
+        let runtime=match self.scene.clone().filter(|_| from_scene) {
+            Some(scene)=>vn_core::runtime::Runtime::start_at(self.story.clone(),scene),
+            None=>vn_core::runtime::Runtime::new(self.story.clone()),
+        };
+        self.open_preview(runtime);
+    }
+
+    pub(crate) fn open_preview(&mut self, runtime:vn_core::runtime::Runtime) {
         let mut game = GameView::new(self.story.clone(), Arc::new(DirAssets(self.dir.clone())), SaveStore::at(self.dir.join("saves")));
         game.can_quit = false;
-        game.start(if from_scene { self.scene.clone() } else { None });
+        game.start_runtime(runtime);
         self.audio.stop_all();
         self.game = Some(game);
         self.tab = Tab::Preview;

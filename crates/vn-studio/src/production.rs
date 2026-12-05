@@ -1057,11 +1057,17 @@ pub const PLAN_AREAS: &[(&str,&str)] = &[
     ("Интерфейс","опишите панель реплик и выборы игрока"),
 ];
 
+fn plan_detail(line: &str) -> bool {
+    let Some((_,detail))=line.split_once(':') else {return false};
+    let value=detail.trim_matches(|c:char|c.is_whitespace() || matches!(c,'*'|'.'|'…'|'-'|'—'|'?'|'!'));
+    !value.is_empty() && !matches!(value,"todo"|"tbd"|"позже"|"не готово"|"дописать"|"уточнить"|"заглушка")
+}
+
 pub fn plan_hints(brief:&Brief)->Vec<String>{
     let plan=brief.plan.to_lowercase();
     let mut hints:Vec<String>=PLAN_AREAS.iter().filter(|(label,_)|!plan.lines().any(|l|{
         let l=l.trim().trim_start_matches(['#','-','*',' ']);
-        l.strip_prefix(&label.to_lowercase()).is_some_and(|s|s.trim_start().starts_with(':') && !s.trim_start_matches([' ',':','*']).is_empty())
+        l.strip_prefix(&label.to_lowercase()).is_some_and(|s|s.trim_start().starts_with(':') && plan_detail(l))
     })).map(|(label,hint)|format!("План · {label}: {hint}.")).collect();
     for heading in brief.source.lines().filter(|l|l.starts_with('#') && l.trim_start_matches('#').starts_with(' ')).map(|s|s.trim_start_matches('#').trim()){
         if !plan.contains(&heading.to_lowercase()) {hints.push(format!("Раздел Word «{heading}» ещё не отмечен в плане."));}
@@ -1070,12 +1076,16 @@ pub fn plan_hints(brief:&Brief)->Vec<String>{
 }
 
 pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
+    let mut lines=scene_resources(story,files);
+    let report=crate::frames::inspect(story,files);
+    lines.extend(report.frames.iter().map(|f|f.label(story)));
+    lines.extend(report.notes);
+    lines
+}
+
+pub(crate) fn scene_resources(story:&Story, files:&BTreeSet<String>)->Vec<String>{
     let mut lines = Vec::new();
     for sc in &story.scenes {
-        let background = sc
-            .events
-            .iter()
-            .any(|e| matches!(&e.kind,EventKind::Background{image,..} if files.contains(image)));
         let mut voice = sc.events.iter().filter(|e|matches!(&e.kind,EventKind::Say{speaker:None,sound,..} if !sound.as_ref().is_some_and(|p|files.contains(p)))).count();
         let mut portraits = BTreeSet::new();
         for ev in &sc.events {
@@ -1102,9 +1112,7 @@ pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
         if !sc.events.iter().any(|e|matches!(&e.kind,EventKind::PlayMusic{track,..} if files.contains(track))) {missing.push("музыка".into());}
         if !sc.events.iter().any(|e|matches!(&e.kind,EventKind::Sound{file,..} if files.contains(file))) {missing.push("эффекты".into());}
         if !sc.events.iter().any(|e|matches!(&e.kind,EventKind::DialogBox{..})) {missing.push("панель реплик по умолчанию".into());}
-        if !background {
-            missing.push("фон".into());
-        }
+
         if !portraits.is_empty() {
             missing.push(format!("портреты: {}", portraits.into_iter().collect::<Vec<_>>().join(", ")));
         }
@@ -1115,7 +1123,7 @@ pub fn readiness(story: &Story, files: &BTreeSet<String>) -> Vec<String> {
             "{} — {}",
             sc.name,
             if missing.is_empty() {
-                "файлы на месте".into()
+                "сценарий, звук и портреты проверены".into()
             } else {
                 missing.join(", ")
             }

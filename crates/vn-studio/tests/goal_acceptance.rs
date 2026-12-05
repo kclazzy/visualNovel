@@ -1,11 +1,8 @@
-//! Открытые критерии продуктовой приёмки. Запуск отдельно от регрессии:
-//! cargo test -p vn-studio --test goal_acceptance -- --ignored
 use std::collections::BTreeSet;
 use vn_core::{cond::Cond, model::*, runtime::Runtime};
 use vn_studio::production::{plan_hints, readiness, Brief};
 
 #[test]
-#[ignore = "Открытый критерий: задание на фон ещё не написано"]
 fn an_explicitly_unfinished_background_requires_a_plan_hint() {
     let brief = Brief {
         source: "Обе сцены требуют фон старого маяка.".into(),
@@ -17,7 +14,6 @@ fn an_explicitly_unfinished_background_requires_a_plan_hint() {
 }
 
 #[test]
-#[ignore = "Открытый критерий: фон необходим на обоих путях"]
 fn scene_readiness_warns_when_one_playable_path_has_no_background() {
     let mut story = Story::new("Маяк");
     story.variables.push(VarDef {
@@ -64,6 +60,13 @@ fn scene_readiness_warns_when_one_playable_path_has_no_background() {
         assert!(player.choose(&option.id));
         assert_eq!(player.state.stage.background.is_some(), i == 1);
     }
+    let files=BTreeSet::from(["assets/backgrounds/light.png".into()]);
+    let report=vn_studio::frames::inspect(&story,&files);
+    let frame=report.frames.iter().find(|f|f.label(&story).contains("Оставить тёмным")).unwrap();
+    let rt=frame.replay(&story).unwrap();
+    assert_eq!(rt.state.vars["свет"],Value::Bool(false));
+    assert!(rt.state.stage.background.is_none());
+    assert!(report.frames.iter().all(|f|!f.label(&story).contains("Зажечь")));
     let hints = readiness(
         &story,
         &BTreeSet::from(["assets/backgrounds/light.png".into()]),
@@ -72,4 +75,21 @@ fn scene_readiness_warns_when_one_playable_path_has_no_background() {
         hints.iter().any(|hint| hint.to_lowercase().contains("фон")),
         "{hints:?}"
     );
+}
+
+#[test]
+fn inherited_background_and_deliberate_blackout_are_ready() {
+    let mut s=Story::new("Переход");
+    let mut next=Scene::new("Новая сцена");
+    next.events.push(Event::new(EventKind::End{title:"Финал".into()}));
+    s.scenes[0].events=vec![
+        Event::new(EventKind::Background{image:"assets/backgrounds/a.png".into(),fade:0.0}),
+        Event::new(EventKind::Goto{scene:next.id.clone()})
+    ];
+    s.scenes.push(next);
+    let files=BTreeSet::from(["assets/backgrounds/a.png".into()]);
+    assert!(vn_studio::frames::inspect(&s,&files).frames.is_empty());
+    assert!(!vn_studio::frames::inspect(&s,&BTreeSet::new()).frames.is_empty());
+    s.scenes[0].events[0]=Event::new(EventKind::Fade{out:true,duration:0.0});
+    assert!(vn_studio::frames::inspect(&s,&BTreeSet::new()).frames.is_empty());
 }

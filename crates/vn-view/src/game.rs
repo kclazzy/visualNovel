@@ -179,12 +179,17 @@ impl GameView {
 
     /// Начать игру: с начала истории или с выбранной сцены.
     pub fn start(&mut self, scene: Option<SceneId>) {
-        self.anim = Anim::default();
-        self.audio.stop_all();
-        self.rt = Some(match scene {
+        let runtime=match scene {
             Some(s) => Runtime::start_at(self.story.clone(), s),
             None => Runtime::new(self.story.clone()),
-        });
+        };
+        self.start_runtime(runtime);
+    }
+
+    pub fn start_runtime(&mut self, runtime:Runtime) {
+        self.anim = Anim::default();
+        self.audio.stop_all();
+        self.rt=Some(runtime);
         self.auto = false;
         self.skip = false;
         self.screen = Screen::Game;

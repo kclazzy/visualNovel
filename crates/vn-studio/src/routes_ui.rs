@@ -97,7 +97,7 @@ impl RoutePanel {
         ui.collapsing(
             "Готовность проекта и проверка подключений",
             |ui| {
-                for line in production::readiness(&p.story, &p.files) {
+                for line in production::scene_resources(&p.story, &p.files) {
                     ui.label(line);
                 }
                 if ui.add_enabled(self.job.is_none(), egui::Button::new("Проверить файлы и прохождения")).clicked() {

@@ -111,6 +111,10 @@ impl Routes {
 }
 
 pub fn explore(story: &Story, save: Option<&SaveFile>) -> Result<Routes, String> {
+    observe(story,save,|_,_|{})
+}
+
+pub(crate) fn observe(story:&Story, save:Option<&SaveFile>, mut frame:impl FnMut(&Runtime,usize)) -> Result<Routes,String>{
     use std::collections::VecDeque;
     // Replay a sequence of choices so the queue holds only IDs, never whole projects.
     let mut queue = VecDeque::from([Vec::<OptionId>::new()]);
@@ -142,6 +146,7 @@ pub fn explore(story: &Story, save: Option<&SaveFile>) -> Result<Routes, String>
                 result.notes.push(format!("Предел длины пути около сцены {}", rt.state.scene));
                 break;
             }
+            if cursor == script.len() { frame(&rt, steps); }
             steps += 1;
             budget -= 1;
             match rt.pending() {
