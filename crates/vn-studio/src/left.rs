@@ -260,7 +260,12 @@ fn assets_tab(ui: &mut Ui, p: &mut Project) {
                         p.confirm = Some(Confirm::Assets { kind, paths: files.clone() });
                     }
                 });
-                ui.weak(format!("Выбрано: {}", selection.paths.len()));
+                let total = selection.paths.len();
+                let hidden = if p.search.trim().is_empty() { 0 } else {
+                    total - files.iter().filter(|f| selection.paths.contains(*f)).count()
+                };
+                if hidden > 0 { ui.weak(format!("Выбрано: {total}, из них скрыто поиском: {hidden}")); }
+                else { ui.weak(format!("Выбрано: {total}")); }
                 for (index, f) in files.iter().enumerate() {
                     ui.push_id(f, |ui| ui.horizontal(|ui| {
                         let mut checked = selection.paths.contains(f);
@@ -528,5 +533,8 @@ mod asset_tests {
         h.get_all_by_label("Выбрать файл match-b").next().unwrap().click();
         h.run();
         assert_eq!(h.state().asset_selection[backgrounds].paths.len(), 3);
+        h.state_mut().search = "other".into();
+        h.run();
+        h.get_by_label("Выбрано: 3, из них скрыто поиском: 2");
     }
 }
