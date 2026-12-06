@@ -93,7 +93,7 @@ pub fn expand(dir: &Path, source: &str, settings: &AiSettings) -> Result<String,
                         body["messages"][0]["content"] = json!([{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}},{"type":"text","text":"Опиши иллюстрацию."}])
                     }
                 }
-                let (status, response) = ai::send(&req)?;
+                let (status, response) = ai::send_for(settings, "Иллюстрации Word", &req)?;
                 let text = ai::chat_reply(settings.protocol, status, &response)
                     .map_err(|e| format!("Для этапа «Иллюстрации Word» выберите модель с поддержкой изображений. {e}"))?;
                 vn_store::fsutil::write_atomic(&cache, text.as_bytes()).map_err(|e| e.to_string())?;

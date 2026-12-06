@@ -42,9 +42,9 @@ fn cloud_ai_gets_the_key_and_its_refusal_is_explained() {
     let headers = seen.lock().unwrap()[0].1.to_lowercase();
     assert!(headers.contains("x-api-key: secret-key") && headers.contains("anthropic-version:"), "{headers}");
 
-    let (base, _) = serve(vec![("/v1/chat/completions", 401, br#"{"error":{"message":"Incorrect API key"}}"#.to_vec())]);
+    let (base, _) = serve(vec![("/v1/chat/completions", 401, br#"{"error":{"message":"Incorrect API key: leaked-token"}}"#.to_vec())]);
     let e = ai::ask(&local_ai(&base, 2, "bad"), "s", "u").unwrap_err();
-    assert!(e.contains("401") && e.contains("Incorrect API key") && e.contains("ключ"), "{e}");
+    assert!(e.contains("401") && e.contains("OpenAI") && e.contains("test-model") && !e.contains("leaked-token") && e.contains("ключ"), "{e}");
 }
 
 #[test]

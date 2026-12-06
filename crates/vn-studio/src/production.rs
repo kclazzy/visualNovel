@@ -192,7 +192,7 @@ impl Cloud for Providers {
                 .header("xi-api-key", self.ambience_key.trim())
                 .header("Accept", "audio/mpeg")
                 .send_json(json!({"text":text,"model_id":self.media.speech,"voice_settings":{"speed":self.media.voice_speed}}))
-                .map_err(err)?;
+                .map_err(|e| media_request_error(e, "Озвучка · ElevenLabs", "ключ ElevenLabs"))?;
             let bytes = res
                 .body_mut()
                 .with_config()
@@ -228,7 +228,7 @@ impl Cloud for Providers {
                 .header("xi-api-key", self.ambience_key.trim())
                 .header("Accept", "audio/mpeg")
                 .send_json(json!({"text":prompt,"duration_seconds":8.0}))
-                .map_err(err)?;
+                .map_err(|e| media_request_error(e, "Звуковое окружение · ElevenLabs", "ключ ElevenLabs"))?;
             let bytes = response
                 .body_mut()
                 .with_config()
@@ -246,6 +246,13 @@ impl Cloud for Providers {
             return fetch_media(base.trim_end_matches('/'), &key, kind, prompt, &model, "", "", None);
         }
         fetch_media("https://api.openai.com/v1", &self.media_key, kind, prompt, self.media.model(kind), "alloy", "", None)
+    }
+}
+
+fn media_request_error(error: ureq::Error, task: &str, key_field: &str) -> String {
+    match error {
+        ureq::Error::StatusCode(401) => format!("{task}: HTTP 401. Сервис отклонил ключ API. В «Производстве» проверьте {key_field} и повторите постановку."),
+        other => format!("{task}: {other}"),
     }
 }
 
@@ -296,9 +303,20 @@ pub(crate) fn fetch_media(
         .into();
     let mut response = agent
         .post(format!("{base}/{endpoint}"))
-        .header("Authorization", format!("Bearer {}", key.trim()))
+        .header("Authorization", ai::bearer_header(key))
         .send_json(body)
-        .map_err(err)?;
+        .map_err(|error| {
+            let operation = match kind {
+                Media::Voice => "озвучка",
+                Media::Portrait => "портрет",
+                Media::Background => "фон",
+                Media::Ambience => "звуки",
+            };
+            let provider = ai::PRESETS.iter().find(|p| p.base_url == base).map_or("Совместимый сервис", |p| p.name);
+            let field = if kind == Media::Voice { "ключ OpenAI для графики и речи" }
+                else { "ключ назначенного художника или ключ OpenAI для графики и речи" };
+            media_request_error(error, &format!("{operation} · {provider} / {model}"), field)
+        })?;
     let bytes = response
         .body_mut()
         .with_config()
@@ -951,6 +969,30 @@ mod tests {
         thread,
     };
     #[test]
+    fn rejected_image_key_identifies_the_failed_stage() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut length = 0;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap().to_ascii_lowercase();
+                if line.is_empty() { break; }
+                if let Some(size) = line.strip_prefix("content-length:") {
+                    length = size.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let error = fetch_media(&base, "sample-secret", Media::Background, "Beach", "artist", "", "", None).unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("401") && error.contains("фон") && error.contains("ключ") && error.contains("artist"), "{error}");
+        assert!(!error.contains("sample-secret"));
+    }
+
+    #[test]
     fn word_chapters_share_character_notes_without_leaking_other_chapters() {
         let source="# Герои\nАня, врач\n# Сюжет\n## Глава 1. Утро\nПисьмо\n## Глава 2. Ночь\nРазгадка\n# Правила\nДва выбора";
         let parts=screenplay_parts(source).unwrap();
@@ -1207,15 +1249,15 @@ impl Providers {
                     return Err(format!("Некорректный ID модели: {id}"));
                 }
                 ureq::get(format!("https://api.openai.com/v1/models/{id}"))
-                    .header("Authorization", format!("Bearer {}", self.media_key.trim()))
+                    .header("Authorization", ai::bearer_header(&self.media_key))
                     .call()
-                    .map_err(|e| format!("Модель {id} недоступна: {e}"))?;
+                    .map_err(|e| media_request_error(e, &format!("Проверка модели · OpenAI / {id}"), "ключ OpenAI для графики и речи"))?;
             }
             if media.speech.starts_with("eleven_") || self.ambience_enabled() {
                 let mut r = ureq::get("https://api.elevenlabs.io/v1/models")
                     .header("xi-api-key", self.ambience_key.trim())
                     .call()
-                    .map_err(err)?;
+                    .map_err(|e| media_request_error(e, "Каталог моделей · ElevenLabs", "ключ ElevenLabs"))?;
                 let models: Vec<Value> = r.body_mut().read_json().map_err(err)?;
                 if media.speech.starts_with("eleven_") && !models.iter().any(|m| m["model_id"] == media.speech) {
                     return Err("Речевая модель отсутствует в каталоге ElevenLabs".into());

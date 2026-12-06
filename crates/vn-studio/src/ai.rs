@@ -110,12 +110,25 @@ pub struct HttpRequest {
     pub body: Option<Value>,
 }
 
+pub(crate) fn bearer_header(value: &str) -> String {
+    let value = value.trim();
+    let token = value.split_once(char::is_whitespace)
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map_or(value, |(_, token)| token.trim_start());
+    format!("Bearer {token}")
+}
+
+fn credential_error(s: &AiSettings, task: &str) -> String {
+    let provider = PRESETS.get(s.preset).map_or("Пользовательский сервис", |p| p.name);
+    format!("{task} · {provider} / {}: HTTP 401. Сервис отклонил ключ API. Выберите этого провайдера в «Производстве», обновите ключ и проверьте подключение.", s.model)
+}
+
 fn headers(s: &AiSettings) -> Vec<(String, String)> {
     let key = s.api_key.trim();
     match s.protocol {
         Protocol::Anthropic => vec![("x-api-key".into(), key.into()), ("anthropic-version".into(), "2023-06-01".into())],
         Protocol::OpenAi if key.is_empty() => vec![],
-        Protocol::OpenAi => vec![("Authorization".into(), format!("Bearer {key}"))],
+        Protocol::OpenAi => vec![("Authorization".into(), bearer_header(key))],
     }
 }
 
@@ -193,13 +206,20 @@ pub fn send(req: &HttpRequest) -> Result<(u16, Value), String> {
     Ok((status, serde_json::from_str(&text).unwrap_or_else(|_| json!({ "message": text.chars().take(300).collect::<String>() }))))
 }
 
+pub(crate) fn send_for(s: &AiSettings, task: &str, req: &HttpRequest) -> Result<(u16, Value), String> {
+    match send(req)? {
+        (401, _) => Err(credential_error(s, task)),
+        response => Ok(response),
+    }
+}
+
 pub fn ask(s: &AiSettings, system: &str, user: &str) -> Result<String, String> {
-    let (status, reply) = send(&chat_request(s, system, user))?;
+    let (status, reply) = send_for(s, "Запрос к модели", &chat_request(s, system, user))?;
     chat_reply(s.protocol, status, &reply)
 }
 
 pub fn list_models(s: &AiSettings) -> Result<Vec<String>, String> {
-    let (status, reply) = send(&models_request(s))?;
+    let (status, reply) = send_for(s, "Каталог моделей", &models_request(s))?;
     models_reply(status, &reply)
 }
 
@@ -247,6 +267,12 @@ mod tests {
         let anthropic = json!({"content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]});
         assert_eq!(chat_reply(Protocol::Anthropic, 200, &anthropic).unwrap(), "ab");
         assert!(chat_reply(Protocol::OpenAi, 200, &json!({"choices": []})).is_err());
+    }
+
+    #[test]
+    fn pasted_bearer_credentials_are_sent_once() {
+        let s = AiSettings { api_key: " bearer abc ".into(), ..Default::default() };
+        assert_eq!(models_request(&s).headers[0].1, "Bearer abc");
     }
 
     #[test]
