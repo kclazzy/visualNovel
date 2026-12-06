@@ -9,7 +9,6 @@ use std::{collections::BTreeSet, fs, io::Write, path::Path, time::Duration};
 use vn_core::{
     draft,
     model::*,
-    validate::{validate, Severity},
 };
 use vn_store::project;
 
@@ -468,7 +467,7 @@ pub fn screenplay(dir: &Path, mut story: Story, brief: &Brief, model: &str, clou
             let mut check = Story::new("Проверка");
             check.variables = story.variables.clone();
             draft::apply_draft(&mut check,&d);
-            verify(dir,&check)?;
+            verify_draft(dir,&check)?;
             Ok(d)
         })?;
         if parts.len() > 1 {
@@ -796,31 +795,20 @@ pub fn produce(
 }
 
 pub fn verify(dir: &Path, story: &Story) -> Result<String, String> {
-    let issues = validate(story, &project::list_assets(dir));
-    let errors: Vec<_> = issues
-        .iter()
-        .filter(|i| i.severity == Severity::Error)
-        .map(|i| i.message.as_str())
-        .collect();
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
-    }
-    for asset in story.assets_used() { vn_store::media::read(dir, &asset)?; }
+    verify_stage(dir, story, true)
+}
+
+pub(crate) fn verify_draft(dir: &Path, story: &Story) -> Result<String, String> {
     let start = story.meta.start_scene.as_ref().ok_or("Нет начальной сцены")?;
     if vn_core::analysis::reachable(story, start).len() != story.scenes.len() {
-        return Err("Есть недостижимые сцены. Проверьте граф.".into());
+        return Err("В черновике есть недостижимые сцены.".into());
     }
-    let coverage = crate::routes::explore(story, None)?;
-    if !coverage.failures.is_empty() {
-        return Err(coverage.failures.join("\n"));
-    }
-    if coverage.paths.is_empty() {
-        return Err(format!(
-            "Проверочное прохождение не достигло финала. {}",
-            coverage.notes.join(" ")
-        ));
-    }
-    Ok(coverage.summary(story))
+    verify_stage(dir, story, false)
+}
+
+fn verify_stage(dir: &Path, story: &Story, require_art: bool) -> Result<String, String> {
+    let report = crate::release_report::Report::inspect_stage(dir, story, &Brief::default(), require_art);
+    if report.errors.is_empty() { Ok(report.text) } else { Err(report.errors.join("\n")) }
 }
 
 /// Передаём автору исходники, включая неиспользованные материалы и рукопись.

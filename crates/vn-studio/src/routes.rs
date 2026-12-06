@@ -406,7 +406,7 @@ pub fn write_sequel(
         std::fs::copy(src, dest).map_err(err)?;
     }
     fsutil::write_json(&tmp.path().join(crate::production::BRIEF), brief).map_err(err)?;
-    crate::production::verify(tmp.path(), story)?;
+    crate::production::verify_draft(tmp.path(), story)?;
     let dest = parent.join(format!("{}-{}", fsutil::safe_name(&story.meta.name), story.meta.id));
     if dest.exists() {
         return Err("Папка продолжения уже существует".into());

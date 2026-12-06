@@ -20,6 +20,10 @@ pub(crate) struct Report {
 
 impl Report {
     pub fn inspect(dir: &Path, story: &Story, brief: &Brief) -> Self {
+        Self::inspect_stage(dir, story, brief, true)
+    }
+
+    pub(crate) fn inspect_stage(dir: &Path, story: &Story, brief: &Brief, require_art: bool) -> Self {
         let files = project::list_assets(dir);
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
@@ -40,7 +44,7 @@ impl Report {
             }
         }
         for scene in &story.scenes {
-            if !scene.backgrounds.is_empty() {
+            if require_art && !scene.backgrounds.is_empty() {
                 errors.push(format!(
                     "{} — остались задания на фоны. Завершите постановку.",
                     scene.name

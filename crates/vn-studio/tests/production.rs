@@ -455,3 +455,13 @@ fn screenplay_refuses_a_citation_outside_its_manuscript() {
     assert!(error.contains("src-invented"));
     assert_eq!(vn_store::project::load(tmp.path()).unwrap().story, base);
 }
+
+#[test]
+fn production_accepts_an_unused_scene_if_a_finale_is_playable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut story = vn_store::demo::create(dir.path()).unwrap();
+    let mut unused = Scene::new("Запасная сцена");
+    unused.events.push(Event::new(EventKind::End { title: "Запасной финал".into() }));
+    story.scenes.push(unused);
+    assert!(verify(dir.path(), &story).unwrap().contains("Запасная сцена"));
+}
