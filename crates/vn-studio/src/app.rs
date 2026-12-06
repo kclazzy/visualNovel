@@ -724,7 +724,17 @@ impl Studio {
             ui.separator();
             match p.tab {
                 Tab::Stage => {
-                    ui.horizontal_wrapped(|ui|{crate::elements::button(ui, p, crate::elements::Kind::Scene); crate::stage_import::ui(ui,p);});
+                    ui.horizontal_wrapped(|ui|{crate::elements::button(ui, p, crate::elements::Kind::Scene); crate::stage_import::ui(ui,p);
+                        ui.menu_button("Дополнить сцену", |ui| {
+                            for (label, mode) in [("Дописать диалог", crate::ai_panel::Mode::Continue), ("Добавить ветку сюжета", crate::ai_panel::Mode::Branch)] {
+                                if ui.button(label).clicked() {
+                                    self.ai.mode = mode;
+                                    p.tab = Tab::Ai;
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                     egui::Panel::bottom("props").resizable(true).default_size(240.0).min_size(200.0).show(ui, |ui| props::ui(ui, p));
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| stage::ui(ui, p));
                 }
@@ -743,7 +753,7 @@ impl Studio {
                         self.cfg.save(&self.cfg_path);
                     }
                     if std::mem::take(&mut self.ai.request_game) {
-                        self.production.from_idea(p,&self.cfg.ai,&self.ai.idea);
+                        self.production.from_idea(p,&self.cfg.ai);
                     }
                 }
             }

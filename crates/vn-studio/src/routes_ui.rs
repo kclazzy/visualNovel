@@ -92,6 +92,30 @@ impl RoutePanel {
         };
         self.baseline = Some((p.story.clone(), p.brief.clone()));
     }
+    pub(crate) fn report_button(&mut self, ui: &mut egui::Ui, p: &Project) {
+        if ui.add_enabled(self.job.is_none(), egui::Button::new("Сформировать отчёт перед выпуском")).clicked() {
+            let (dir,story,brief) = (p.dir.clone(),p.story.clone(),p.brief.clone());
+            self.launch(p, move || {
+                let report = crate::release_report::Report::inspect(&dir, &story, &brief);
+                Ok(ResultData::Release(report))
+            });
+        }
+    }
+    pub(crate) fn check_connections(&mut self, ui: &mut egui::Ui, p: &Project, providers: impl FnOnce() -> Providers) {
+        if ui
+            .add_enabled(self.job.is_none(), egui::Button::new("Проверить доступ к моделям"))
+            .clicked()
+        {
+            let cloud = providers();
+            let media = p.brief.media.clone();
+            self.launch(p, move || {
+                cloud.check_models(&media, &["plan","script","stage","audit"], true)?;
+                Ok(ResultData::Info(
+                    "Модели доступны в каталогах. Оплачиваемая генерация не запускалась.".into(),
+                ))
+            });
+        }
+    }
     pub fn ui(&mut self, ui: &mut egui::Ui, p: &mut Project, providers: impl Fn() -> Providers) {
         self.poll(ui, p);
         if self.job.is_none() && self.baseline.as_ref().is_some_and(|(s, b)| s != &p.story || b != &p.brief) {
@@ -99,19 +123,7 @@ impl RoutePanel {
             self.selected.clear();
             self.baseline = None;
         }
-        ui.collapsing(
-            "Готовность проекта и проверка подключений",
-            |ui| {
-                for line in production::scene_resources(&p.story, &p.files) {
-                    ui.label(line);
-                }
-                if ui.add_enabled(self.job.is_none(), egui::Button::new("Сформировать отчёт перед выпуском")).clicked() {
-                    let (dir,story,brief) = (p.dir.clone(),p.story.clone(),p.brief.clone());
-                    self.launch(p, move || {
-                        let report = crate::release_report::Report::inspect(&dir, &story, &brief);
-                        Ok(ResultData::Release(report))
-                    });
-                }
+        ui.collapsing("Инструменты выпуска и проверки ИИ", |ui| {
                 if ui.add_enabled(self.job.is_none(),egui::Button::new("Испытать ИИ-аудитора · 2 запроса")).on_hover_text("Отправляет две короткие контрольные истории выбранной модели аудита. Облачный сервис может списать средства.").clicked() {
                     let cloud = providers();
                     self.launch(p,move || {
@@ -143,19 +155,6 @@ impl RoutePanel {
                         cloud
                             .text("Ты выпускающий редактор визуальной новеллы.", &prompt)
                             .map(ResultData::Info)
-                    });
-                }
-                if ui
-                    .add_enabled(self.job.is_none(), egui::Button::new("Проверить доступ к моделям"))
-                    .clicked()
-                {
-                    let cloud = providers();
-                    let media = p.brief.media.clone();
-                    self.launch(p, move || {
-                        cloud.check_models(&media, &["plan","script","stage","audit"], true)?;
-                        Ok(ResultData::Info(
-                            "Модели доступны в каталогах. Оплачиваемая генерация не запускалась.".into(),
-                        ))
                     });
                 }
             },

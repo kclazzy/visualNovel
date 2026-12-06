@@ -21,9 +21,7 @@ pub struct AiPanel {
     idea_import: crate::manuscript::Importer,
     wish_import: crate::manuscript::Importer,
     pub request_game: bool,
-    draft_only: bool,
     pub mode: Mode,
-    pub idea: String,
     pub wish: String,
     pub scenes: u32,
     pub language: String,
@@ -41,7 +39,7 @@ pub struct AiPanel {
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { request_game:false, draft_only:false, idea_import: Default::default(), wish_import: Default::default(), mode: Mode::NewStory, idea: String::new(), wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
+        Self { request_game:false, idea_import: Default::default(), wish_import: Default::default(), mode: Mode::NewStory, wish: String::new(), scenes: 6, language: "русский".into(), models: vec![], draft: None, message: None, job: None, models_job: None, source_story: None, histories: None, history: None, branch_label: String::new() }
     }
 }
 
@@ -143,14 +141,20 @@ impl AiPanel {
 
     fn settings_ui(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
         self.connection_fields(ui, s);
-        self.connection_guide(ui, s, brief);
+        self.connection_guide(ui, s, brief, true);
     }
 
-    pub(crate) fn production_connection(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
+    pub(crate) fn production_connection(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief, single: bool) {
         self.poll(ui);
         self.connection_fields(ui,s);
         if let Some(Err(error)) = &self.message { ui.colored_label(Color32::LIGHT_RED, error); }
-        ui.collapsing("Инструкция и модели по этапам", |ui| self.connection_guide(ui, s, brief));
+        if single {
+            let provider = PRESETS[s.preset.min(PRESETS.len()-1)].name;
+            let model = if s.model.trim().is_empty() { "выберите модель" } else { s.model.trim() };
+            ui.label(format!("Исполнитель всех этапов — {provider} / {model}"));
+        }
+        let title = if single { "Инструкция подключения" } else { "Инструкция и модели по этапам" };
+        ui.collapsing(title, |ui| self.connection_guide(ui, s, brief, !single));
     }
 
     fn connection_fields(&mut self, ui: &mut Ui, s: &mut AiSettings) {
@@ -208,7 +212,7 @@ impl AiPanel {
         }
     }
 
-    fn connection_guide(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief) {
+    fn connection_guide(&mut self, ui: &mut Ui, s: &mut AiSettings, brief: &crate::production::Brief, assignments: bool) {
         let provider = &PRESETS[s.preset.min(PRESETS.len() - 1)];
         let model = s.model.trim();
         let selected = if model.is_empty() { provider.name.to_string() } else { format!("{} / {model}", provider.name) };
@@ -222,7 +226,9 @@ impl AiPanel {
             ui.label("3. Проверьте адрес сервера выше и нажмите «Вставить ключ».");
         }
         ui.label("4. Нажмите «Список моделей / проверить подключение». Выберите ID в меню рядом с полем «Модель» или введите его вручную.");
-        if !model.is_empty() {
+        if !assignments {
+            ui.label("5. Проверьте выбранную модель на короткой сцене.");
+        } else if !model.is_empty() {
             ui.label(format!("5. В разделе «Модели по этапам» назначьте {model} на нужную задачу. Для пробы сгенерируйте черновик одной сцены."));
         } else {
             ui.label("5. После выбора модели назначьте её на нужный этап и проверьте генерацию одной сцены.");
@@ -236,6 +242,7 @@ impl AiPanel {
                 }
             });
         }
+        if !assignments { return; }
         ui.collapsing("Модели по этапам",|ui|{
             for (id,name) in [("plan","План"),("script","Сценарий и продолжение"),("stage","Постановка"),("audit","Аудит и канон"),("vision","Иллюстрации Word"),("image","Художник · Images API")] {
                 let config=s.for_role(id);
@@ -305,12 +312,19 @@ impl AiPanel {
         });
         match self.mode {
             Mode::NewStory => {
-                crate::widgets::manuscript_field(ui,"idea",&mut self.idea,5,"Опишите жанр, место, героев и возможные финалы.");
-                self.idea_import.ui(ui,&mut self.idea,&p.dir);
-                ui.checkbox(&mut self.draft_only,"Подготовить только текстовый черновик");
-                if !self.draft_only { ui.weak("Готовая игра: план → сценарий → персонажи, фон и звук → игровой интерфейс и ZIP."); }
-
-                if self.draft_only { row(ui, "Сцен", |ui| ui.add(egui::Slider::new(&mut self.scenes, 2..=20))); }
+                let before = p.brief.source.clone();
+                self.idea_import.source_ui(ui, p);
+                if before != p.brief.source {
+                    if let Err(error) = vn_store::fsutil::write_json(&p.dir.join(crate::production::BRIEF), &p.brief) {
+                        self.message = Some(Err(error.to_string()));
+                    }
+                }
+                let empty_project = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
+                let can_release = empty_project && !p.brief.source.trim().is_empty() && self.job.is_none() && self.draft.is_none();
+                if ui.add_enabled(can_release, egui::Button::new("Создать готовую игру")).on_hover_text("План, сценарий, постановка и сборка ZIP для новой истории").clicked() {
+                    self.request_game = true;
+                }
+                row(ui, "Сцен в черновике", |ui| ui.add(egui::Slider::new(&mut self.scenes, 2..=20)));
             }
             Mode::Continue | Mode::Branch => {
                 if self.mode == Mode::Branch {
@@ -343,27 +357,21 @@ impl AiPanel {
                 self.wish_import.ui(ui,&mut self.wish,&p.dir);
             }
         }
-        if self.mode!=Mode::NewStory || self.draft_only {row(ui, "Язык текста", |ui| ui.add(egui::TextEdit::singleline(&mut self.language).desired_width(120.0)));}
+        row(ui, "Язык текста", |ui| ui.add(egui::TextEdit::singleline(&mut self.language).desired_width(120.0)));
         let scene = p.current_scene().cloned();
-        let full = self.mode == Mode::NewStory && !self.draft_only;
-        let problem = (if full {None} else {s.missing()}).or(match self.mode {
-            Mode::NewStory if full && (p.story.scenes.len()!=1 || !p.story.scenes[0].events.is_empty()) => Some("Для новой полной игры создайте пустой проект. Текущую историю можно дописать или поставить на вкладке «Производство»."),
-            Mode::NewStory if self.idea.trim().is_empty() => Some("Опишите идею истории."),
+        let problem = s.missing().or(match self.mode {
+            Mode::NewStory if p.brief.source.trim().is_empty() => Some("Опишите идею истории."),
             Mode::Branch | Mode::Continue if scene.as_ref().is_some_and(|sc|p.brief.locked.contains(&sc.id)) => Some("Сцена закреплена на вкладке «Производство»."),
             Mode::Branch if !scene.as_ref().is_some_and(draft::can_attach_branch) => Some("Выберите сцену с выбором маршрута, переходом или концовкой."),
             Mode::Continue if scene.is_none() => Some("Выберите сцену в левой панели."),
             _ => None,
         });
         ui.horizontal(|ui| {
-            if ui.add_enabled(problem.is_none() && self.job.is_none() && self.draft.is_none(), egui::Button::new(RichText::new("✦ Сгенерировать").color(Color32::WHITE))).clicked() {
-                if full {
-                    self.request_game = true;
-                    return;
-                }
+            if ui.add_enabled(problem.is_none() && self.job.is_none() && self.draft.is_none(), egui::Button::new(RichText::new(if self.mode == Mode::NewStory { "Создать черновик сценария" } else { "✦ Сгенерировать" }).color(Color32::WHITE))).clicked() {
                 let user = match (self.mode, &scene) {
                     (Mode::Branch, Some(sc)) => draft::branch_prompt(&p.story, sc, &self.wish, &self.language),
                     (Mode::Continue, Some(sc)) => draft::continue_prompt(&p.story, sc, &self.wish, &self.language),
-                    _ => draft::story_prompt(&self.idea, self.scenes, &self.language),
+                    _ => draft::story_prompt(&p.brief.source, self.scenes, &self.language),
                 };
                 let context = scene.as_ref().filter(|_| self.mode != Mode::NewStory).map(|sc| self.history.and_then(|i|self.histories.as_ref()?.3.get(i)).map(|(_,text)|text.clone()).unwrap_or_else(||crate::production::route_context(&p.story,sc,&p.brief))).unwrap_or_else(|| p.brief.facts.clone());
                 let guide=match self.mode {Mode::NewStory=>crate::instructions::SCRIPT,Mode::Branch=>crate::instructions::BRANCH,Mode::Continue=>crate::instructions::DIALOG};

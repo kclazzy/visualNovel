@@ -217,6 +217,12 @@ pub struct Importer {
     error: Option<String>,
 }
 impl Importer {
+    pub(crate) fn source_ui(&mut self, ui: &mut egui::Ui, p: &mut crate::app::Project) {
+        ui.label("Рукопись или идея");
+        crate::widgets::manuscript_field(ui, "source", &mut p.brief.source, 5, "Опишите жанр, место, героев и возможные финалы.");
+        self.ui(ui, &mut p.brief.source, &p.dir);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, target: &mut String, dir: &Path) {
         if ui.button("Импортировать файл…").clicked() {
             if let Some(path) = rfd::FileDialog::new()

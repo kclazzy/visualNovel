@@ -10,7 +10,6 @@ use vn_core::{
     draft,
     model::*,
 };
-use vn_store::project;
 
 pub const BRIEF: &str = "production/brief.json";
 const PLAN: &str = "Составь редактируемый поэпизодный план визуальной новеллы. Укажи персонажей, цель каждой сцены, входящие маршруты, факты на каждом маршруте, выборы и финалы. Сохрани закреплённые автором факты и цитаты дословно.";
@@ -1157,6 +1156,20 @@ pub(crate) fn scene_resources(story:&Story, files:&BTreeSet<String>)->Vec<String
 }
 
 impl Providers {
+    pub(crate) fn for_project(ai: &AiSettings, media: &MediaConfig, media_key: &str, ambience_key: &str) -> Self {
+        let media_key = if ai.single_model == Some(false) && media_key.trim().is_empty()
+            && ai.base_url.trim_end_matches('/') == "https://api.openai.com/v1" {
+            &ai.api_key
+        } else { media_key };
+        Self {
+            text_ai: ai.clone(),
+            media: media.clone(),
+            media_key: media_key.into(),
+            ambience_key: ambience_key.into(),
+            paused: Default::default(),
+        }
+    }
+
     pub fn check_models(&self, media: &MediaConfig, roles: &[&str], check_media: bool) -> Result<(), String> {
         {
             let mut checked = BTreeSet::new();

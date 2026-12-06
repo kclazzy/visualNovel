@@ -374,22 +374,24 @@ fn every_text_connection_displays_its_own_setup_in_order() {
 fn a_long_idea_keeps_the_generate_button_inside_the_window() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = with_project(tmp.path(), NewKind::Ai);
-    h.state_mut().ai.idea = "Длинная строка рукописи.\n".repeat(1500);
+    h.state_mut().project.as_mut().unwrap().brief.source = "Длинная строка рукописи.\n".repeat(1500);
     h.run();
-    let button = h.get_by_label("✦ Сгенерировать").rect();
+    let button = h.get_by_label("Создать готовую игру").rect();
     assert!(button.max.y < 860.0, "Кнопка за границей окна: {button:?}");
-    assert_eq!(h.state().ai.idea.lines().count(),1500);
+    assert_eq!(h.state().project.as_ref().unwrap().brief.source.lines().count(),1500);
 }
 
 #[test]
 fn new_story_generation_keeps_the_imported_brief_for_complete_production() {
     let tmp=tempfile::tempdir().unwrap();
     let mut h=with_project(tmp.path(),NewKind::Ai);
-    h.state_mut().ai.idea="# Мир\nГород".into();
+    h.state_mut().project.as_mut().unwrap().brief.source="# Мир\nГород".into();
+    h.state_mut().project.as_mut().unwrap().brief.plan="План автора".into();
     h.state_mut().cfg.ai.model="local".into();
     h.run();
-    click(&mut h,"✦ Сгенерировать");
+    click(&mut h,"Создать готовую игру");
     let p=h.state().project.as_ref().unwrap();
+    assert_eq!(vn_studio::production::load_brief(&p.dir).unwrap().plan,"План автора");
     assert_eq!(p.tab,Tab::Production);
     assert_eq!(vn_studio::production::load_brief(&p.dir).unwrap().source,"# Мир\nГород");
 }
@@ -596,6 +598,12 @@ fn production_can_select_deepseek_without_opening_settings() {
     h.get_by_value("Ollama (локально)").click();
     h.run();
     click(&mut h, "DeepSeek");
+    h.get_by_label_contains("Исполнитель всех этапов — DeepSeek");
+    click(&mut h,"Инструкция подключения");
+    assert!(h.query_by_label("Модели по этапам").is_none());
+    click(&mut h,"Одна выбранная модель для всех этапов");
+    click(&mut h,"Инструкция и модели по этапам");
+    h.get_by_label("Модели по этапам");
     assert_eq!(h.state().cfg.ai.for_role("script").base_url, "https://api.deepseek.com/v1");
     assert_eq!(vn_studio::config::AppConfig::load(&tmp.path().join("config/studio.json")).ai.preset, h.state().cfg.ai.preset);
 }
@@ -609,7 +617,7 @@ fn author_opens_the_missing_background_at_its_actual_event() {
     h.state_mut().project.as_mut().unwrap().story.scenes[0].events=vec![event];
     h.run();
     click(&mut h,"Производство");
-    click(&mut h,"Что готово в сценах");
+    click(&mut h,"Готовность игры");
     h.get_by_label("Проверить фон на сюжетных ветках").scroll_to_me();
     h.run();
     click(&mut h,"Проверить фон на сюжетных ветках");

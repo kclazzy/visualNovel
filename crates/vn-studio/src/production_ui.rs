@@ -97,19 +97,12 @@ impl ProductionPanel {
         }
     }
 
-    pub fn from_idea(&mut self,p:&mut Project,settings:&AiSettings,source:&str) {
+    pub fn from_idea(&mut self,p:&mut Project,settings:&AiSettings) {
         p.tab=crate::app::Tab::Production;
         if self.job.is_some() || self.pending.is_some() {
             self.status="Завершите текущее задание производства.".into();return;
         }
-        let mut brief=p.brief.clone();
-        if brief.source != source {brief.plan.clear();brief.source=source.to_owned();}
-        if let Err(e)=write_json(&p.dir.join(production::BRIEF),&brief){self.status=e.to_string();return;}
-        p.brief=brief;
-        if settings.for_production(&self.media_key,&self.ambience_key).single_model==Some(false)
-            && self.media_key.trim().is_empty() && settings.base_url.trim_end_matches('/')=="https://api.openai.com/v1" {
-            self.media_key=settings.api_key.clone();
-        }
+        if let Err(e)=write_json(&p.dir.join(production::BRIEF),&p.brief){self.status=e.to_string();return;}
         self.start(Step::Release,p,settings);
     }
 
@@ -119,13 +112,8 @@ impl ProductionPanel {
         let story = p.story.clone();
         let mut brief = p.brief.clone();
         self.paused = Default::default();
-        let providers = Providers {
-            ambience_key: self.ambience_key.clone(),
-            paused: self.paused.clone(),
-            text_ai: settings.clone(),
-            media: brief.media.clone(),
-            media_key: self.media_key.clone(),
-        };
+        let mut providers = Providers::for_project(&settings, &brief.media, &self.media_key, &self.ambience_key);
+        providers.paused = self.paused.clone();
         let model = ["plan", "script", "stage", "audit"]
             .map(|r| {
                 let s = settings.for_role(r);
@@ -264,7 +252,12 @@ impl ProductionPanel {
                 ui.monospace("ollama pull qwen2.5:7b");
                 ui.label("Запустите Ollama, выберите провайдера Ollama и укажите ID загруженной модели.");
             });
-            ai_panel.production_connection(ui,settings,&p.brief);
+            ai_panel.production_connection(ui,settings,&p.brief,single);
+            if !single {
+                let effective=settings.for_production(&self.media_key,&self.ambience_key);
+                let media=p.brief.media.clone();
+                self.routes.check_connections(ui,p,||Providers::for_project(&effective,&media,&self.media_key,&self.ambience_key));
+            }
             if !self.status.is_empty() { ui.strong(&self.status); }
             let ready_to_build=p.story.scenes.iter().any(|s|!s.events.is_empty()) || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
             if ui.add_enabled(ready_to_build && self.job.is_none() && self.pending.is_none(), egui::Button::new("Создать игру и собрать ZIP")).clicked(){
@@ -274,18 +267,22 @@ impl ProductionPanel {
             if !hints.is_empty(){
                 egui::CollapsingHeader::new(format!("Подсказки по плану · {}",hints.len())).default_open(true).show(ui,|ui|{egui::ScrollArea::vertical().id_salt("plan-hints").max_height(140.0).show(ui,|ui|{for hint in &hints {ui.label(hint);}});});
             }
-            ui.collapsing("Сверка с рукописью", |ui| self.coverage.ui(ui, p));
-            ui.collapsing("Что готово в сценах",|ui|{
+            ui.collapsing("Готовность игры",|ui|{
+                self.routes.report_button(ui,p);
+                ui.collapsing("Сверка с рукописью", |ui| self.coverage.ui(ui, p));
                 self.frame_check(ui,p);
-                for line in production::scene_resources(&p.story,&p.files){ui.label(line);}
+                for (i, line) in production::scene_resources(&p.story,&p.files).into_iter().enumerate() {
+                    if ui.link(line).on_hover_text("Открыть сцену").clicked() {
+                        p.select(Some(p.story.scenes[i].id.clone()),None);
+                        p.tab=crate::app::Tab::Stage;
+                    }
+                }
             });
 
             let before = p.brief.clone();
             if !single {crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);}
-            ui.label("Рукопись или идея");
             ui.weak("Используйте заголовки Word «Глава 1», «Глава 2» или поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
-            crate::widgets::manuscript_field(ui,"source",&mut p.brief.source,5,"");
-            self.importer.ui(ui,&mut p.brief.source,&p.dir);
+            self.importer.source_ui(ui,p);
             ui.label("Закреплённые автором факты и дословные реплики");
             crate::widgets::manuscript_field(ui,"facts",&mut p.brief.facts,3,"");
             ui.push_id("import-facts",|ui|self.field_imports.entry("facts".into()).or_default().ui(ui,&mut p.brief.facts,&p.dir));
@@ -325,7 +322,7 @@ impl ProductionPanel {
                     ui.label(format!("1. {setup}"));
                     ui.hyperlink_to("Каталог и документация",url);
                     ui.label(format!("2. {test}"));
-                    ui.label("3. В разделе готовности проверьте доступ к моделям, затем запустите постановку.");
+                    ui.label("3. В разделе производства проверьте доступ к моделям, затем запустите постановку.");
                 }
                 ui.label("Голос по умолчанию (для новых героев)");
                 ui.text_edit_singleline(&mut p.brief.media.default_voice);
@@ -359,7 +356,7 @@ impl ProductionPanel {
             }
             let effective=settings.for_production(&self.media_key,&self.ambience_key);
             let media=p.brief.media.clone();
-            self.routes.ui(ui,p,||Providers{text_ai:effective.clone(),media:media.clone(),media_key:self.media_key.clone(),ambience_key:self.ambience_key.clone(),paused:Default::default()});
+            self.routes.ui(ui,p,||Providers::for_project(&effective,&media,&self.media_key,&self.ambience_key));
 
             let empty = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
             let ready = !empty || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
