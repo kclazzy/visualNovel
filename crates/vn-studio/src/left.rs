@@ -251,6 +251,15 @@ fn assets_tab(ui: &mut Ui, p: &mut Project) {
                         *selection = AssetSelection::default();
                     }
                 });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!selection.paths.is_empty(), egui::Button::new("Удалить выбранные").small()).clicked() {
+                        p.confirm = Some(Confirm::Assets { kind, paths: selection.paths.iter().cloned().collect() });
+                    }
+                    let label = if p.search.trim().is_empty() { "Удалить все" } else { "Удалить найденные" };
+                    if ui.add_enabled(!files.is_empty(), egui::Button::new(label).small()).clicked() {
+                        p.confirm = Some(Confirm::Assets { kind, paths: files.clone() });
+                    }
+                });
                 ui.weak(format!("Выбрано: {}", selection.paths.len()));
                 for (index, f) in files.iter().enumerate() {
                     ui.push_id(f, |ui| ui.horizontal(|ui| {
@@ -278,7 +287,7 @@ fn assets_tab(ui: &mut Ui, p: &mut Project) {
                         resp.dnd_set_drag_payload(Dragged::Asset(f.clone()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("✖").on_hover_text("Удалить файл").clicked() {
-                                p.confirm = Some(Confirm::Asset(f.clone()));
+                                p.confirm = Some(Confirm::Assets { kind, paths: vec![f.clone()] });
                             }
                         });
                     }));
@@ -431,6 +440,56 @@ pub fn ui(ui: &mut Ui, p: &mut Project) {
 mod asset_tests {
     use super::*;
     use egui_kittest::{kittest::Queryable, Harness};
+
+    #[test]
+    fn delete_assets_by_selection_search_and_category() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        vn_store::project::create(dir, "Файлы").unwrap();
+        let paths = ["assets/backgrounds/fog1.png", "assets/backgrounds/fog2.png", "assets/backgrounds/sun.png", "assets/music/fog.mp3"];
+        for path in paths { std::fs::write(dir.join(path), b"fixture").unwrap(); }
+        let mut p = Project::open(dir).unwrap();
+        p.story.scenes[0].events.push(Event::new(EventKind::Background { image: paths[0].into(), fade: 0. }));
+        let mut h = Harness::builder().with_context_setup(vn_view::install_fonts).with_size(egui::vec2(850.,1600.)).with_accessibility_check(false)
+            .build_ui_state(|ui,p| { assets_tab(ui,p); crate::extra::confirm_window(ui.ctx(),p); },p);
+        h.get_all_by_label("Удалить все").next().unwrap().click();
+        h.run();
+        h.get_by_label_contains("Используется в истории: 1");
+        h.get_by_label("Отмена").click();
+        h.run();
+        assert!(paths.iter().all(|f| dir.join(f).exists()));
+        h.get_by_label("Выбрать файл fog1.png").click();
+        h.run();
+        h.get_all_by_label("Удалить выбранные").next().unwrap().click();
+        h.run();
+        h.get_by_label("Удалить").click();
+        h.run();
+        assert!(!dir.join(paths[0]).exists());
+        assert!(!h.state().story.assets_used().contains(paths[0]));
+        h.state_mut().search = "fog".into();
+        h.run();
+        h.get_all_by_label("Удалить найденные").next().unwrap().click();
+        h.run();
+        h.get_by_label("Удалить").click();
+        h.run();
+        assert!(!dir.join(paths[1]).exists());
+        assert!(dir.join(paths[2]).exists() && dir.join(paths[3]).exists());
+        let unavailable = "assets/backgrounds/busy.png";
+        std::fs::write(dir.join(unavailable), b"temporary").unwrap();
+        h.state_mut().story.scenes[0].events.push(Event::new(EventKind::Background { image: unavailable.into(), fade: 0. }));
+        h.state_mut().rescan();
+        h.state_mut().search.clear();
+        h.run();
+        h.get_all_by_label("Удалить все").next().unwrap().click();
+        h.run();
+        std::fs::remove_file(dir.join(unavailable)).unwrap();
+        std::fs::create_dir(dir.join(unavailable)).unwrap();
+        h.get_by_label("Удалить").click();
+        h.run();
+        assert!(!dir.join(paths[2]).exists() && dir.join(paths[3]).exists());
+        assert!(h.state().story.assets_used().contains(unavailable));
+        assert!(h.state().status.contains(unavailable));
+    }
 
     #[test]
     fn multi_select_in_each_resource_category_respects_search() {

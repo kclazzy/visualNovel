@@ -270,14 +270,18 @@ pub fn rename_var(story: &mut Story, old: &str, new: &str) -> usize {
 
 /// Убрать ссылки на удалённый файл ресурса.
 pub fn forget_asset(story: &mut Story, path: &str) {
+    forget_assets(story, &BTreeSet::from([path.to_owned()]));
+}
+
+pub fn forget_assets(story: &mut Story, paths: &BTreeSet<String>) {
     for c in &mut story.characters {
-        c.expressions.retain(|e| e.image != path);
+        c.expressions.retain(|e| !paths.contains(&e.image));
     }
-    story.wardrobe.items.retain(|i| i.image != path);
+    story.wardrobe.items.retain(|i| !paths.contains(&i.image));
     for e in story.scenes.iter_mut().flat_map(|s| &mut s.events) {
         match &mut e.kind {
-            EventKind::Background { image: f, .. } | EventKind::PlayMusic { track: f, .. } | EventKind::Sound { file: f, .. } if f == path => f.clear(),
-            EventKind::Say { sound, .. } if sound.as_deref() == Some(path) => *sound = None,
+            EventKind::Background { image: f, .. } | EventKind::PlayMusic { track: f, .. } | EventKind::Sound { file: f, .. } if paths.contains(f) => f.clear(),
+            EventKind::Say { sound, .. } if sound.as_ref().is_some_and(|f| paths.contains(f)) => *sound = None,
             _ => {}
         }
     }

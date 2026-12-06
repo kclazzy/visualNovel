@@ -215,6 +215,20 @@ pub fn list_assets(dir: &Path) -> BTreeSet<String> {
     out
 }
 
+/// Удалить один ресурс из указанной категории проекта.
+pub fn remove_asset(dir: &Path, kind: AssetKind, rel: &str) -> std::io::Result<()> {
+    let path = Path::new(rel);
+    let invalid = || std::io::Error::other("Файл находится вне категории проекта");
+    if !path.starts_with(kind.folder()) || !path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return Err(invalid());
+    }
+    let root = dir.canonicalize()?;
+    let file = root.join(path);
+    let parent = file.parent().ok_or_else(invalid)?.canonicalize()?;
+    if !parent.starts_with(root.join(kind.folder())) { return Err(invalid()); }
+    fs::remove_file(parent.join(file.file_name().ok_or_else(invalid)?))
+}
+
 /// Скопировать файл в проект. Возвращает относительный путь ресурса.
 pub fn import_asset(dir: &Path, kind: AssetKind, src: &Path) -> Result<String, String> {
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();

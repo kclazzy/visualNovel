@@ -254,7 +254,16 @@ pub fn confirm_window(ctx: &egui::Context, p: &mut Project) {
                 let others: Vec<(SceneId, String)> = lists.scenes.iter().filter(|(s, _)| s != id).cloned().collect();
                 pick_opt(ui, "redirect", redirect, &others, "по общему правилу проекта");
             }
-            Confirm::Asset(path) => drop(ui.label(format!("Удалить файл «{}» с диска? Ссылки на него в истории будут очищены. Это действие нельзя отменить.", ops::asset_name(path)))),
+            Confirm::Assets { kind, paths } => {
+                let used = p.story.assets_used();
+                ui.label(format!("Удалить с диска файлы из категории «{}»? Всего: {}.", kind.title(), paths.len()));
+                let count = paths.iter().filter(|path| used.contains(*path)).count();
+                ui.label(format!("Используется в истории: {count}. Ссылки на удалённые файлы будут очищены."));
+                egui::ScrollArea::vertical().max_height(140.0).show_rows(ui, ui.text_style_height(&egui::TextStyle::Body), paths.len(), |ui, rows| {
+                    for index in rows { ui.label(&paths[index]); }
+                });
+                ui.weak("Удаление файлов с диска необратимо.");
+            }
             Confirm::Character(id) => drop(ui.label(format!("Удалить персонажа «{}»? События с ним останутся и будут показаны проверкой как ошибки.", lists.chars.iter().find(|(c, _)| c == id).map(|(_, n)| n.as_str()).unwrap_or("?")))),
             Confirm::Chapter(id) => drop(ui.label(format!("Удалить главу «{}»? Её сцены останутся и перейдут в раздел «Без главы».", lists.chapters.iter().find(|(c, _)| c == id).map(|(_, n)| n.as_str()).unwrap_or("?")))),
             Confirm::Autosave(_) => drop(ui.label("Редактор был закрыт без сохранения, но успел сделать автосохранение. Восстановить эти изменения?")),
@@ -265,13 +274,20 @@ pub fn confirm_window(ctx: &egui::Context, p: &mut Project) {
     let Some(yes) = answer else { return };
     match (p.confirm.take().expect("окно открыто"), yes) {
         (Confirm::Scene { id, redirect }, true) => p.story.remove_scene(&id, redirect),
-        (Confirm::Asset(path), true) => match std::fs::remove_file(p.dir.join(&path)) {
-            Ok(()) => {
-                ops::forget_asset(&mut p.story, &path);
-                p.rescan();
+        (Confirm::Assets { kind, paths }, true) => {
+            let mut removed = std::collections::BTreeSet::new();
+            let mut errors = Vec::new();
+            for path in paths {
+                match project::remove_asset(&p.dir, kind, &path) {
+                    Ok(()) => { removed.insert(path); }
+                    Err(e) => errors.push(format!("{path}: {e}")),
+                }
             }
-            Err(e) => p.status = format!("Файл не удалён: {e}"),
-        },
+            ops::forget_assets(&mut p.story, &removed);
+            p.rescan();
+            p.status = format!("Удалено файлов: {}.", removed.len());
+            if !errors.is_empty() { p.status.push_str(&format!(" Ошибки: {}", errors.join("; "))); }
+        }
         (Confirm::Character(id), true) => {
             p.story.characters.retain(|c| c.id != id);
             if p.story.wardrobe.hero.as_ref() == Some(&id) {

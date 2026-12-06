@@ -41,7 +41,7 @@ pub enum LeftTab {
 
 pub enum Confirm {
     Scene { id: SceneId, redirect: Option<SceneId> },
-    Asset(String),
+    Assets { kind: AssetKind, paths: Vec<String> },
     Character(CharId),
     Chapter(ChapterId),
     Autosave(Box<Story>),
