@@ -195,6 +195,29 @@ fn characters_tab(ui: &mut Ui, p: &mut Project) {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct AssetSelection {
+    paths: std::collections::BTreeSet<String>,
+    anchor: Option<String>,
+}
+
+impl AssetSelection {
+    fn click(&mut self, files: &[String], index: usize, toggle: bool, range: bool) {
+        let path = &files[index];
+        if range {
+            if let Some(start) = files.iter().position(|f| Some(f) == self.anchor.as_ref()) {
+                if !toggle { self.paths.clear(); }
+                self.paths.extend(files[start.min(index)..=start.max(index)].iter().cloned());
+                return;
+            }
+        }
+        self.anchor = Some(path.clone());
+        if !toggle { self.paths.clear(); }
+        if toggle && self.paths.remove(path) { return; }
+        self.paths.insert(path.clone());
+    }
+}
+
 fn assets_tab(ui: &mut Ui, p: &mut Project) {
     crate::elements::button(ui, p, crate::elements::Kind::Background);
     ui.horizontal(|ui| {
@@ -207,6 +230,7 @@ fn assets_tab(ui: &mut Ui, p: &mut Project) {
     });
     ui.add(egui::TextEdit::singleline(&mut p.search).desired_width(f32::INFINITY).hint_text("Поиск ресурсов"));
     ui.weak("Файлы можно перетащить в окно редактора. Фон, музыку и звук — перетащить из списка на сцену.");
+    ui.weak("Флажки — выбор по одному. Shift + щелчок — диапазон.");
     let used = p.story.assets_used();
     let mut import = None;
     let mut play = None;
@@ -215,30 +239,49 @@ fn assets_tab(ui: &mut Ui, p: &mut Project) {
         for kind in AssetKind::ALL {
             let prefix = format!("{}/", kind.folder());
             let files: Vec<String> = p.files.iter().filter(|f| f.starts_with(&prefix) && matches(f, &p.search)).cloned().collect();
-            egui::CollapsingHeader::new(format!("{} ({})", kind.title(), files.len())).default_open(true).show(ui, |ui| {
-                if ui.small_button("+ Импорт…").clicked() {
-                    import = Some(kind);
-                }
-                for f in files {
-                    ui.horizontal(|ui| {
+            let selection = p.asset_selection.entry(kind.folder()).or_default();
+            selection.paths.retain(|f| p.files.contains(f));
+            egui::CollapsingHeader::new(format!("{} ({})", kind.title(), files.len())).id_salt(kind.folder()).default_open(true).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("+ Импорт…").clicked() { import = Some(kind); }
+                    if ui.add_enabled(!files.is_empty(), egui::Button::new("Выделить все").small()).on_hover_text("Добавить все видимые файлы этой категории").clicked() {
+                        selection.paths.extend(files.iter().cloned());
+                    }
+                    if ui.add_enabled(!selection.paths.is_empty(), egui::Button::new("Снять выделение").small()).clicked() {
+                        *selection = AssetSelection::default();
+                    }
+                });
+                ui.weak(format!("Выбрано: {}", selection.paths.len()));
+                for (index, f) in files.iter().enumerate() {
+                    ui.push_id(f, |ui| ui.horizontal(|ui| {
+                        let mut checked = selection.paths.contains(f);
+                        let select_label = format!("Выбрать файл {}", &f[prefix.len()..]);
+                        let checkbox = ui.checkbox(&mut checked, "").accessible_name(&select_label).on_hover_text(select_label);
+                        if checkbox.changed() {
+                            selection.click(&files, index, true, ui.input(|i| i.modifiers.shift));
+                        }
                         if !kind.is_audio() {
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 22.0), Sense::hover());
-                            if let Some(tex) = p.textures.get(&ctx, &f) {
+                            if let Some(tex) = p.textures.get(&ctx, f) {
                                 ui.painter().image(tex.id(), rect, vn_view::draw::cover_uv(tex.size_vec2(), rect), egui::Color32::WHITE);
                             }
                         } else if ui.small_button("▶").on_hover_text("Прослушать").clicked() {
                             play = Some(f.clone());
                         }
                         let name = &f[prefix.len()..];
-                        let text = if used.contains(&f) { RichText::new(name) } else { RichText::new(name).weak().italics() };
-                        let resp = ui.add(egui::Label::new(text).truncate().sense(Sense::drag())).on_hover_text(if used.contains(&f) { "Используется в истории" } else { "Не используется в истории" });
+                        let text = if used.contains(f) { RichText::new(name) } else { RichText::new(name).weak().italics() };
+                        let resp = ui.add(egui::Button::selectable(selection.paths.contains(f), text).truncate().sense(Sense::click_and_drag())).on_hover_text(if used.contains(f) { "Используется в истории" } else { "Не используется в истории" });
+                        if resp.clicked() {
+                            let modifiers = ui.input(|i| i.modifiers);
+                            selection.click(&files, index, modifiers.command || modifiers.ctrl, modifiers.shift);
+                        }
                         resp.dnd_set_drag_payload(Dragged::Asset(f.clone()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("✖").on_hover_text("Удалить файл").clicked() {
                                 p.confirm = Some(Confirm::Asset(f.clone()));
                             }
                         });
-                    });
+                    }));
                 }
             });
         }
@@ -381,5 +424,50 @@ pub fn ui(ui: &mut Ui, p: &mut Project) {
         LeftTab::Assets => assets_tab(ui, p),
         LeftTab::Variables => variables_tab(ui, p),
         LeftTab::Project => project_tab(ui, p),
+    }
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    #[test]
+    fn multi_select_in_each_resource_category_respects_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        vn_store::project::create(tmp.path(), "Ресурсы").unwrap();
+        let mut p = Project::open(tmp.path()).unwrap();
+        for kind in AssetKind::ALL {
+            for name in ["match-a", "match-b", "other"] {
+                p.files.insert(format!("{}/{name}", kind.folder()));
+            }
+        }
+        p.search = "match".into();
+        let mut h = Harness::builder().with_context_setup(vn_view::install_fonts).with_size(egui::vec2(720.,1800.)).with_accessibility_check(false)
+            .build_ui_state(assets_tab, p);
+        for n in 0..AssetKind::ALL.len() {
+            h.get_all_by_label("Выделить все").nth(n).expect("массовый выбор для каждой категории").click();
+            h.run();
+        }
+        assert_eq!(h.get_all_by_label("Выбрано: 2").count(), 6);
+        h.state_mut().search.clear();
+        h.run();
+        h.get_all_by_label("Снять выделение").next().unwrap().click();
+        h.run();
+        assert_eq!(h.get_all_by_label("Выбрано: 2").count(), 5);
+        h.get_all_by_label("match-a").next().unwrap().click();
+        h.run();
+        h.get_all_by_label("other").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
+        h.run();
+        let backgrounds = AssetKind::Background.folder();
+        assert_eq!(h.state().asset_selection[backgrounds].paths.len(), 3);
+        h.get_all_by_label("match-b").next().unwrap().click_modifiers(egui::Modifiers::CTRL);
+        h.run();
+        let chosen = &h.state().asset_selection[backgrounds].paths;
+        assert_eq!(chosen.len(), 2);
+        assert!(!chosen.contains("assets/backgrounds/match-b"));
+        h.get_all_by_label("Выбрать файл match-b").next().unwrap().click();
+        h.run();
+        assert_eq!(h.state().asset_selection[backgrounds].paths.len(), 3);
     }
 }
