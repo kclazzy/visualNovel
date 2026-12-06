@@ -236,11 +236,90 @@ impl ProductionPanel {
         job.step == Step::Release
     }
 
+    fn production_actions(&mut self, ui: &mut Ui, p: &mut Project, settings: &AiSettings) {
+        let empty = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
+        let has_source = !p.brief.source.trim().is_empty();
+        let has_input = has_source || !p.brief.plan.trim().is_empty();
+        let ready = !empty || has_input;
+        let ready_to_build = has_input || p.story.scenes.iter().any(|scene| !scene.events.is_empty());
+        let busy = self.job.is_some() || self.pending.is_some();
+        let effective = settings.for_production(&self.media_key, &self.ambience_key);
+        ui.horizontal_wrapped(|ui| {
+            for (step, role, label, enabled) in [
+                (Step::Plan, "plan", "Создать план", has_source),
+                (Step::Script, "script", "Создать сценарий", ready && empty),
+                (Step::Stage, "stage", "Поставить сцены", ready),
+            ] {
+                let available = !busy && enabled && effective.for_role(role).missing().is_none();
+                if ui.add_enabled(available, egui::Button::new(label)).clicked() {
+                    self.start(step, p, settings);
+                }
+            }
+            if ui.add_enabled(!busy && ready_to_build, egui::Button::new("Создать игру и собрать ZIP"))
+                .on_hover_text("Полный цикл от рукописи до игры или сборка уже подготовленного проекта")
+                .clicked()
+            {
+                self.start(Step::Release, p, settings);
+            }
+        });
+        if !self.status.is_empty() { ui.strong(&self.status); }
+        if let Some(hint) = settings.missing() {
+            ui.weak(hint);
+        }
+        if self.job.is_some() {
+            ui.spinner();
+            if ui.button("Приостановить после текущего запроса").clicked() {
+                self.paused.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        if let Some((job, _, next)) = &self.pending {
+            ui.group(|ui| {
+                ui.strong("Изменения по сценам");
+                for scene in next.scenes.iter().filter(|sc| job.before.scene(&sc.id) != Some(sc)) {
+                    ui.collapsing(format!("{} · {} событий", scene.name, scene.events.len()), |ui| {
+                        for event in &scene.events {
+                            if let vn_core::model::EventKind::Say { text, .. } = &event.kind {
+                                ui.label(text);
+                            } else {
+                                ui.weak(event.kind.title());
+                            }
+                        }
+                    });
+                }
+            });
+            if ui.button("Применить черновик").clicked() {
+                let (job, plan, story) = self.pending.take().unwrap();
+                self.apply(p, job, plan, story);
+            } else if ui.button("Отклонить черновик").clicked() {
+                self.pending = None;
+                self.status = "Черновик отклонён.".into();
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, p: &mut Project, settings: &mut AiSettings, ai_panel: &mut crate::ai_panel::AiPanel) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Производство новеллы");
-            crate::stage_import::ui(ui,p);
-            let mut single=settings.for_production(&self.media_key,&self.ambience_key).single_model==Some(true);
+            crate::stage_import::ui(ui, p);
+            ui.group(|ui| self.production_actions(ui, p, settings));
+            ui.collapsing("Готовность игры",|ui|{
+                self.routes.report_button(ui,p);
+                ui.collapsing("Сверка с рукописью", |ui| self.coverage.ui(ui, p));
+                self.frame_check(ui,p);
+                for (i, line) in production::scene_resources(&p.story,&p.files).into_iter().enumerate() {
+                    if ui.link(line).on_hover_text("Открыть сцену").clicked() {
+                        p.select(Some(p.story.scenes[i].id.clone()),None);
+                        p.tab=crate::app::Tab::Stage;
+                    }
+                }
+            });
+
+            let effective=settings.for_production(&self.media_key,&self.ambience_key);
+            let media=p.brief.media.clone();
+            self.routes.ui(ui,p,||Providers::for_project(&effective,&media,&self.media_key,&self.ambience_key));
+
+            ui.separator();
+            let mut single = effective.single_model == Some(true);
             if ui.checkbox(&mut single,"Одна выбранная модель для всех этапов").changed(){settings.single_model=Some(single);}
             if single {
                 ui.label("Модель пишет сценарий и рисует геометрические иллюстрации. Музыка и эффекты создаются в редакторе.");
@@ -258,27 +337,10 @@ impl ProductionPanel {
                 let media=p.brief.media.clone();
                 self.routes.check_connections(ui,p,||Providers::for_project(&effective,&media,&self.media_key,&self.ambience_key));
             }
-            if !self.status.is_empty() { ui.strong(&self.status); }
-            let ready_to_build=p.story.scenes.iter().any(|s|!s.events.is_empty()) || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
-            if ui.add_enabled(ready_to_build && self.job.is_none() && self.pending.is_none(), egui::Button::new("Создать игру и собрать ZIP")).clicked(){
-                self.start(Step::Release,p,settings);
-            }
             let hints=production::plan_hints(&p.brief);
             if !hints.is_empty(){
                 egui::CollapsingHeader::new(format!("Подсказки по плану · {}",hints.len())).default_open(true).show(ui,|ui|{egui::ScrollArea::vertical().id_salt("plan-hints").max_height(140.0).show(ui,|ui|{for hint in &hints {ui.label(hint);}});});
             }
-            ui.collapsing("Готовность игры",|ui|{
-                self.routes.report_button(ui,p);
-                ui.collapsing("Сверка с рукописью", |ui| self.coverage.ui(ui, p));
-                self.frame_check(ui,p);
-                for (i, line) in production::scene_resources(&p.story,&p.files).into_iter().enumerate() {
-                    if ui.link(line).on_hover_text("Открыть сцену").clicked() {
-                        p.select(Some(p.story.scenes[i].id.clone()),None);
-                        p.tab=crate::app::Tab::Stage;
-                    }
-                }
-            });
-
             let before = p.brief.clone();
             if !single {crate::widgets::api_key(ui, "Ключ OpenAI для графики и речи", &mut self.media_key);}
             ui.weak("Используйте заголовки Word «Глава 1», «Глава 2» или поставьте === на отдельной строке между главами. Завершённые ответы сохраняются для повторного запуска.");
@@ -354,60 +416,6 @@ impl ProductionPanel {
                 ui.hyperlink_to("Документация ElevenLabs", "https://elevenlabs.io/docs");
             });
             }
-            let effective=settings.for_production(&self.media_key,&self.ambience_key);
-            let media=p.brief.media.clone();
-            self.routes.ui(ui,p,||Providers::for_project(&effective,&media,&self.media_key,&self.ambience_key));
-
-            let empty = p.story.scenes.len() == 1 && p.story.scenes[0].events.is_empty();
-            let ready = !empty || !p.brief.source.trim().is_empty() || !p.brief.plan.trim().is_empty();
-            let busy = self.job.is_some() || self.pending.is_some();
-            ui.horizontal_wrapped(|ui| {
-                for (step, label, enabled) in [
-                    (Step::Plan, "Создать план", !p.brief.source.trim().is_empty()),
-                    (Step::Script, "Создать сценарий", ready && empty),
-                    (Step::Stage, "Поставить сцены", ready),
-                ] {
-                    if ui
-                        .add_enabled(!busy && effective.for_role(match step {Step::Plan=>"plan",Step::Script=>"script",_=>"stage"}).missing().is_none() && enabled, egui::Button::new(label))
-                        .clicked()
-                    {
-                        self.start(step, p, settings);
-                    }
-                }
-            });
-            if let Some(hint) = settings.missing() {
-                ui.weak(hint);
-            }
-            if self.job.is_some() {
-                ui.spinner();
-                if ui.button("Приостановить после текущего запроса").clicked() {
-                    self.paused.store(true, std::sync::atomic::Ordering::Release);
-                }
-            }
-            if let Some((job, _, next)) = &self.pending {
-                ui.group(|ui| {
-                    ui.strong("Изменения по сценам");
-                    for scene in next.scenes.iter().filter(|sc| job.before.scene(&sc.id) != Some(sc)) {
-                        ui.collapsing(format!("{} · {} событий", scene.name, scene.events.len()), |ui| {
-                            for event in &scene.events {
-                                if let vn_core::model::EventKind::Say { text, .. } = &event.kind {
-                                    ui.label(text);
-                                } else {
-                                    ui.weak(event.kind.title());
-                                }
-                            }
-                        });
-                    }
-                });
-                if ui.button("Применить черновик").clicked() {
-                    let (job, plan, story) = self.pending.take().unwrap();
-                    self.apply(p, job, plan, story);
-                } else if ui.button("Отклонить черновик").clicked() {
-                    self.pending = None;
-                    self.status = "Черновик отклонён.".into();
-                }
-            }
-            ui.label(&self.status);
             ui.separator();
             ui.heading("Передача и обновление");
             if ui.button("Сохранить редактируемый проект (.zip)").clicked() {

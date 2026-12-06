@@ -637,3 +637,24 @@ fn author_opens_the_missing_background_at_its_actual_event() {
     assert_eq!(p.tab,Tab::Stage);
     assert_eq!(p.event.as_ref(),Some(&id));
 }
+
+#[test]
+fn production_steps_are_adjacent_and_ordered_before_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = with_project(tmp.path(), NewKind::Manual);
+    click(&mut h, "Производство");
+    for (width, height) in [(1440.0, 860.0), (1000.0, 600.0)] {
+        h.set_size(egui::vec2(width, height));
+        h.run();
+        let caption = h.get_by_label("Производство новеллы").rect();
+        let mut previous = h.get_by_label("Импорт материалов по этапам").rect();
+        for label in ["Создать план", "Создать сценарий", "Поставить сцены", "Создать игру и собрать ZIP"] {
+            let button = h.get_by_label(label).rect();
+            assert!(button.min.y >= previous.max.y || button.min.x >= previous.max.x, "{label}");
+            assert!(button.max.y - caption.max.y < 120.0, "{label} далеко от начала вкладки");
+            assert!(button.min.x >= 0.0 && button.max.x <= width, "{label} выходит за границу окна");
+            previous = button;
+        }
+        assert!(previous.max.y < h.get_by_label("Провайдер для текста").rect().min.y);
+    }
+}
